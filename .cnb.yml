@@ -149,16 +149,16 @@ main:
             descriptionFromFile: dist/RELEASE_NOTES.md
             preRelease: false
             latest: "${EFFECTIVE_MAKE_LATEST}"
-        - name: notify release created
-          type: cnb:resolve
-          options:
-            key: release-created
         - name: upload amd64 and windows attachments
           image: cnbcool/attachments:latest
           settings:
             tag: "${RELEASE_TAG}"
             attachments:
               - "./dist/cnb-*"
+        - name: notify release ready for arm64 attachments
+          type: cnb:resolve
+          options:
+            key: release-created
         - name: build and push amd64 docker image
           script: |
             set -eu
@@ -324,16 +324,16 @@ main:
             descriptionFromFile: dist/RELEASE_NOTES.md
             preRelease: false
             latest: "${EFFECTIVE_MAKE_LATEST}"
-        - name: notify release created
-          type: cnb:resolve
-          options:
-            key: release-created
         - name: upload amd64 and windows attachments
           image: cnbcool/attachments:latest
           settings:
             tag: "${RELEASE_TAG}"
             attachments:
               - "./dist/cnb-*"
+        - name: notify release ready for arm64 attachments
+          type: cnb:resolve
+          options:
+            key: release-created
         - name: build and push amd64 docker image
           script: |
             set -eu
@@ -596,15 +596,15 @@ main:
             descriptionFromFile: dist/RELEASE_NOTES.md
             preRelease: false
             latest: "true"
-        - name: notify release created
-          type: cnb:resolve
-          options:
-            key: release-created
         - name: upload amd64 and windows attachments
           image: cnbcool/attachments:latest
           settings:
             attachments:
               - "./dist/cnb-*"
+        - name: notify release ready for arm64 attachments
+          type: cnb:resolve
+          options:
+            key: release-created
         - name: build and push amd64 docker image
           script: |
             set -eu
