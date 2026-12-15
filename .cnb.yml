@@ -195,7 +195,7 @@ main:
         tags: cnb:arch:arm64:v8
         cpus: 16
       docker:
-        image: rust:1-bookworm
+        image: messense/cargo-zigbuild:latest
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -211,12 +211,14 @@ main:
           type: cnb:await
           options:
             key: tag-ready
-        - name: package arm64 linux archive
+        - name: package arm64 linux and macos archives
           script: |
             set -eu
             export DEBIAN_FRONTEND=noninteractive
             apt-get update && apt-get install -y --no-install-recommends musl-tools
             bash ./scripts/package-release.sh package "${RELEASE_TAG}" aarch64-unknown-linux-musl
+            bash ./scripts/package-release.sh package "${RELEASE_TAG}" aarch64-apple-darwin --host-bin dist/docker/cnb
+            bash ./scripts/package-release.sh package "${RELEASE_TAG}" x86_64-apple-darwin --host-bin dist/docker/cnb
         - name: build and push arm64 docker image
           script: |
             set -eu
@@ -231,7 +233,7 @@ main:
           type: cnb:await
           options:
             key: release-created
-        - name: upload arm64 attachments
+        - name: upload arm64 and macos attachments
           image: cnbcool/attachments:latest
           settings:
             tag: "${RELEASE_TAG}"
@@ -370,7 +372,7 @@ main:
         tags: cnb:arch:arm64:v8
         cpus: 16
       docker:
-        image: rust:1-bookworm
+        image: messense/cargo-zigbuild:latest
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -386,12 +388,14 @@ main:
           type: cnb:await
           options:
             key: tag-ready
-        - name: package arm64 linux archive
+        - name: package arm64 linux and macos archives
           script: |
             set -eu
             export DEBIAN_FRONTEND=noninteractive
             apt-get update && apt-get install -y --no-install-recommends musl-tools
             bash ./scripts/package-release.sh package "${RELEASE_TAG}" aarch64-unknown-linux-musl
+            bash ./scripts/package-release.sh package "${RELEASE_TAG}" aarch64-apple-darwin --host-bin dist/docker/cnb
+            bash ./scripts/package-release.sh package "${RELEASE_TAG}" x86_64-apple-darwin --host-bin dist/docker/cnb
         - name: build and push arm64 docker image
           script: |
             set -eu
@@ -406,7 +410,7 @@ main:
           type: cnb:await
           options:
             key: release-created
-        - name: upload arm64 attachments
+        - name: upload arm64 and macos attachments
           image: cnbcool/attachments:latest
           settings:
             tag: "${RELEASE_TAG}"
@@ -519,7 +523,7 @@ main:
         tags: cnb:arch:arm64:v8
         cpus: 16
       docker:
-        image: rust:1-bookworm
+        image: messense/cargo-zigbuild:latest
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -529,13 +533,15 @@ main:
         CARGO_TARGET_DIR: /cache/cnb-cli-target-arm64
         RUSTFLAGS: "-D warnings"
       stages:
-        - name: package arm64 linux archive
+        - name: package arm64 linux and macos dry-run archives
           script: |
             set -eu
             export DEBIAN_FRONTEND=noninteractive
             apt-get update && apt-get install -y --no-install-recommends musl-tools
             DRY_TAG="v0.0.0-${CNB_COMMIT_SHORT:-dryrun}"
             bash ./scripts/package-release.sh package "$DRY_TAG" aarch64-unknown-linux-musl
+            bash ./scripts/package-release.sh package "$DRY_TAG" aarch64-apple-darwin --host-bin dist/docker/cnb
+            bash ./scripts/package-release.sh package "$DRY_TAG" x86_64-apple-darwin --host-bin dist/docker/cnb
             (cd dist && sha256sum -c ./*.sha256)
             ls -lh dist/
 
@@ -641,7 +647,7 @@ main:
         tags: cnb:arch:arm64:v8
         cpus: 16
       docker:
-        image: rust:1-bookworm
+        image: messense/cargo-zigbuild:latest
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -653,12 +659,14 @@ main:
         CARGO_TARGET_DIR: /cache/cnb-cli-target-arm64
         RUSTFLAGS: "-D warnings"
       stages:
-        - name: package arm64 linux archive
+        - name: package arm64 linux and macos archives
           script: |
             set -eu
             export DEBIAN_FRONTEND=noninteractive
             apt-get update && apt-get install -y --no-install-recommends musl-tools
             bash ./scripts/package-release.sh package "${CNB_BRANCH}" aarch64-unknown-linux-musl
+            bash ./scripts/package-release.sh package "${CNB_BRANCH}" aarch64-apple-darwin --host-bin dist/docker/cnb
+            bash ./scripts/package-release.sh package "${CNB_BRANCH}" x86_64-apple-darwin --host-bin dist/docker/cnb
         - name: build and push arm64 docker image
           script: |
             set -eu
@@ -673,7 +681,7 @@ main:
           type: cnb:await
           options:
             key: release-created
-        - name: upload arm64 attachments
+        - name: upload arm64 and macos attachments
           image: cnbcool/attachments:latest
           settings:
             attachments:

@@ -130,7 +130,30 @@ cmd_package() {
       ;;
   esac
 
-  cargo build --release --locked --target "$target"
+  local host_os
+  host_os="$(uname -s)"
+  if [[ "$target" == *-apple-darwin && "$host_os" != "Darwin" ]]; then
+    if [[ -z "${SDKROOT:-}" ]]; then
+      local sdk_dir
+      shopt -s nullglob
+      local sdk_candidates=( /opt/MacOSX*.sdk )
+      shopt -u nullglob
+      for sdk_dir in "${sdk_candidates[@]}"; do
+        if [[ -d "$sdk_dir" ]]; then
+          export SDKROOT="$sdk_dir"
+          break
+        fi
+      done
+    fi
+    if ! cargo zigbuild --version >/dev/null 2>&1; then
+      echo "error: cross-compiling '${target}' on '${host_os}' requires cargo-zigbuild ('cargo zigbuild --version' failed)" >&2
+      exit 1
+    fi
+    # Disable Cargo's post-link Linux llvm-strip pass so Zig's ad-hoc Mach-O LC_CODE_SIGNATURE stays valid on Apple Silicon.
+    cargo zigbuild --release --locked --target "$target" --config 'profile.release.strip="none"'
+  else
+    cargo build --release --locked --target "$target"
+  fi
 
   local target_base="${CARGO_TARGET_DIR:-${ROOT_DIR}/target}"
   local release_dir="${target_base}/${target}/release"
@@ -296,13 +319,6 @@ cmd_notes() {
           ordered_bases+=("$candidate_base")
         fi
       done
-      # On CNB parallel multi-node release pipelines, arm64 builds concurrently on a sibling runner.
-      if [[ "$t" == "aarch64-unknown-linux-musl" \
-        && -n "${CNB_BUILD_ID:-}" \
-        && -z "${GITHUB_REPOSITORY:-}" \
-        && ! -f "${DIST_DIR}/cnb-${tag}-aarch64-unknown-linux-musl.tar.gz" ]]; then
-        archive_table_rows+="| Linux (ARM64, static musl) | \`aarch64-unknown-linux-musl\` | \`cnb-${tag}-aarch64-unknown-linux-musl.tar.gz\` | \`cnb-${tag}-aarch64-unknown-linux-musl.tar.gz.sha256\` |"$'\n'
-      fi
     done
 
     local extra_bases=()
@@ -334,20 +350,27 @@ cmd_notes() {
       fi
     done
 
-    # Rebuild table rows in canonical order (preserving any parallel CNB arm64 row in slot 2).
+    # Build table rows in canonical order (including the 3 sibling release-arm64 targets on CNB multi-node builds).
     archive_table_rows=""
+    local matched_target
     for t in "${canonical_targets[@]}"; do
+      matched_target=0
       for ext in tar.gz zip; do
         candidate_base="cnb-${tag}-${t}.${ext}"
         if [[ -f "${DIST_DIR}/${candidate_base}" ]]; then
           archive_table_rows+="| $(target_platform_label "$t") | \`${t}\` | \`${candidate_base}\` | \`${candidate_base}.sha256\` |"$'\n'
+          matched_target=1
         fi
       done
-      if [[ "$t" == "aarch64-unknown-linux-musl" \
+      if [[ $matched_target -eq 0 \
         && -n "${CNB_BUILD_ID:-}" \
-        && -z "${GITHUB_REPOSITORY:-}" \
-        && ! -f "${DIST_DIR}/cnb-${tag}-aarch64-unknown-linux-musl.tar.gz" ]]; then
-        archive_table_rows+="| Linux (ARM64, static musl) | \`aarch64-unknown-linux-musl\` | \`cnb-${tag}-aarch64-unknown-linux-musl.tar.gz\` | \`cnb-${tag}-aarch64-unknown-linux-musl.tar.gz.sha256\` |"$'\n'
+        && -z "${GITHUB_REPOSITORY:-}" ]]; then
+        case "$t" in
+          aarch64-unknown-linux-musl|aarch64-apple-darwin|x86_64-apple-darwin)
+            candidate_base="cnb-${tag}-${t}.tar.gz"
+            archive_table_rows+="| $(target_platform_label "$t") | \`${t}\` | \`${candidate_base}\` | \`${candidate_base}.sha256\` |"$'\n'
+            ;;
+        esac
       fi
     done
     if [[ ${#extra_bases[@]} -gt 0 ]]; then
@@ -367,6 +390,8 @@ cmd_notes() {
     archive_table_rows="$(cat <<EOF
 | Linux (x86_64, static musl) | \`x86_64-unknown-linux-musl\` | \`cnb-${tag}-x86_64-unknown-linux-musl.tar.gz\` | \`cnb-${tag}-x86_64-unknown-linux-musl.tar.gz.sha256\` |
 | Linux (ARM64, static musl) | \`aarch64-unknown-linux-musl\` | \`cnb-${tag}-aarch64-unknown-linux-musl.tar.gz\` | \`cnb-${tag}-aarch64-unknown-linux-musl.tar.gz.sha256\` |
+| macOS (Apple Silicon, ARM64) | \`aarch64-apple-darwin\` | \`cnb-${tag}-aarch64-apple-darwin.tar.gz\` | \`cnb-${tag}-aarch64-apple-darwin.tar.gz.sha256\` |
+| macOS (Intel, x86_64) | \`x86_64-apple-darwin\` | \`cnb-${tag}-x86_64-apple-darwin.tar.gz\` | \`cnb-${tag}-x86_64-apple-darwin.tar.gz.sha256\` |
 | Windows (x86_64) | \`x86_64-pc-windows-gnu\` | \`cnb-${tag}-x86_64-pc-windows-gnu.zip\` | \`cnb-${tag}-x86_64-pc-windows-gnu.zip.sha256\` |
 EOF
 )"
