@@ -83,7 +83,7 @@ main:
       stages:
         - name: validate and ensure git tag
           script: |
-            set -euo pipefail
+            set -eu
             case "${RELEASE_TAG:-}" in
               v*[0-9]*) ;;
               *)
@@ -121,11 +121,12 @@ main:
               cargo test --all-targets
         - name: package amd64 linux and windows archives
           script: |
-            set -euo pipefail
+            set -eu
+            export DEBIAN_FRONTEND=noninteractive
             apt-get update && apt-get install -y --no-install-recommends musl-tools gcc-mingw-w64-x86-64 zip
-            ./scripts/package-release.sh package "${RELEASE_TAG}" x86_64-unknown-linux-musl
-            ./scripts/package-release.sh package "${RELEASE_TAG}" x86_64-pc-windows-gnu --host-bin dist/docker/cnb
-            ./scripts/package-release.sh notes "${RELEASE_TAG}"
+            bash ./scripts/package-release.sh package "${RELEASE_TAG}" x86_64-unknown-linux-musl
+            bash ./scripts/package-release.sh package "${RELEASE_TAG}" x86_64-pc-windows-gnu --host-bin dist/docker/cnb
+            bash ./scripts/package-release.sh notes "${RELEASE_TAG}"
         - name: resolve latest flag
           script: printf '%s' "${MAKE_LATEST:-true}"
           exports:
@@ -135,7 +136,6 @@ main:
           type: git:release
           options:
             tag: "${RELEASE_TAG}"
-            overlying: true
             title: "cnb-cli ${RELEASE_TAG}"
             descriptionFromFile: dist/RELEASE_NOTES.md
             preRelease: true
@@ -145,7 +145,6 @@ main:
           type: git:release
           options:
             tag: "${RELEASE_TAG}"
-            overlying: true
             title: "cnb-cli ${RELEASE_TAG}"
             descriptionFromFile: dist/RELEASE_NOTES.md
             preRelease: false
@@ -162,28 +161,34 @@ main:
               - "./dist/cnb-*"
         - name: build and push amd64 docker image
           script: |
-            set -euo pipefail
+            set -eu
             IMG="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-            docker build -f docker/Dockerfile.prebuilt -t "${IMG}:${RELEASE_TAG}-amd64" .
-            docker push "${IMG}:${RELEASE_TAG}-amd64"
+            docker build -f docker/Dockerfile.prebuilt -t "${IMG}:${RELEASE_TAG}-linux-amd64" .
+            docker push "${IMG}:${RELEASE_TAG}-linux-amd64"
         - name: await arm64 docker image
           type: cnb:await
           options:
             key: arm64-docker-pushed
-        - name: push multi-arch docker manifest
-          script: |
-            set -euo pipefail
-            IMG="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-            docker manifest create "${IMG}:${RELEASE_TAG}" \
-              --amend "${IMG}:${RELEASE_TAG}-amd64" \
-              --amend "${IMG}:${RELEASE_TAG}-arm64"
-            docker manifest push "${IMG}:${RELEASE_TAG}"
-            if [ "${PRE_RELEASE:-false}" != "true" ] && [ "${MAKE_LATEST:-true}" = "true" ]; then
-              docker manifest create "${IMG}:latest" \
-                --amend "${IMG}:${RELEASE_TAG}-amd64" \
-                --amend "${IMG}:${RELEASE_TAG}-arm64"
-              docker manifest push "${IMG}:latest"
-            fi
+        - name: push multi-arch docker manifest (tag only)
+          if: '[ "${PRE_RELEASE:-false}" = "true" ] || [ "${MAKE_LATEST:-true}" != "true" ]'
+          image: cnbcool/manifest:latest
+          settings:
+            target: "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${RELEASE_TAG}"
+            template: "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${RELEASE_TAG}-OS-ARCH"
+            platforms:
+              - linux/amd64
+              - linux/arm64
+        - name: push multi-arch docker manifest (with latest)
+          if: '[ "${PRE_RELEASE:-false}" != "true" ] && [ "${MAKE_LATEST:-true}" = "true" ]'
+          image: cnbcool/manifest:latest
+          settings:
+            target:
+              - "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${RELEASE_TAG}"
+              - "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest"
+            template: "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${RELEASE_TAG}-OS-ARCH"
+            platforms:
+              - linux/amd64
+              - linux/arm64
 
     - name: release-arm64
       runner:
@@ -194,12 +199,12 @@ main:
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
-          - /cache/cnb-cli-target:copy-on-write
+          - /cache/cnb-cli-target-arm64:copy-on-write
       services:
         - docker
       env:
         CARGO_TERM_COLOR: always
-        CARGO_TARGET_DIR: /cache/cnb-cli-target
+        CARGO_TARGET_DIR: /cache/cnb-cli-target-arm64
         RUSTFLAGS: "-D warnings"
       stages:
         - name: await tag validation
@@ -208,15 +213,16 @@ main:
             key: tag-ready
         - name: package arm64 linux archive
           script: |
-            set -euo pipefail
+            set -eu
+            export DEBIAN_FRONTEND=noninteractive
             apt-get update && apt-get install -y --no-install-recommends musl-tools
-            ./scripts/package-release.sh package "${RELEASE_TAG}" aarch64-unknown-linux-musl
+            bash ./scripts/package-release.sh package "${RELEASE_TAG}" aarch64-unknown-linux-musl
         - name: build and push arm64 docker image
           script: |
-            set -euo pipefail
+            set -eu
             IMG="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-            docker build -f docker/Dockerfile.prebuilt -t "${IMG}:${RELEASE_TAG}-arm64" .
-            docker push "${IMG}:${RELEASE_TAG}-arm64"
+            docker build -f docker/Dockerfile.prebuilt -t "${IMG}:${RELEASE_TAG}-linux-arm64" .
+            docker push "${IMG}:${RELEASE_TAG}-linux-arm64"
         - name: notify arm64 docker pushed
           type: cnb:resolve
           options:
@@ -252,7 +258,7 @@ main:
       stages:
         - name: validate and ensure git tag
           script: |
-            set -euo pipefail
+            set -eu
             case "${RELEASE_TAG:-}" in
               v*[0-9]*) ;;
               *)
@@ -290,11 +296,12 @@ main:
               cargo test --all-targets
         - name: package amd64 linux and windows archives
           script: |
-            set -euo pipefail
+            set -eu
+            export DEBIAN_FRONTEND=noninteractive
             apt-get update && apt-get install -y --no-install-recommends musl-tools gcc-mingw-w64-x86-64 zip
-            ./scripts/package-release.sh package "${RELEASE_TAG}" x86_64-unknown-linux-musl
-            ./scripts/package-release.sh package "${RELEASE_TAG}" x86_64-pc-windows-gnu --host-bin dist/docker/cnb
-            ./scripts/package-release.sh notes "${RELEASE_TAG}"
+            bash ./scripts/package-release.sh package "${RELEASE_TAG}" x86_64-unknown-linux-musl
+            bash ./scripts/package-release.sh package "${RELEASE_TAG}" x86_64-pc-windows-gnu --host-bin dist/docker/cnb
+            bash ./scripts/package-release.sh notes "${RELEASE_TAG}"
         - name: resolve latest flag
           script: printf '%s' "${MAKE_LATEST:-true}"
           exports:
@@ -304,7 +311,6 @@ main:
           type: git:release
           options:
             tag: "${RELEASE_TAG}"
-            overlying: true
             title: "cnb-cli ${RELEASE_TAG}"
             descriptionFromFile: dist/RELEASE_NOTES.md
             preRelease: true
@@ -314,7 +320,6 @@ main:
           type: git:release
           options:
             tag: "${RELEASE_TAG}"
-            overlying: true
             title: "cnb-cli ${RELEASE_TAG}"
             descriptionFromFile: dist/RELEASE_NOTES.md
             preRelease: false
@@ -331,28 +336,34 @@ main:
               - "./dist/cnb-*"
         - name: build and push amd64 docker image
           script: |
-            set -euo pipefail
+            set -eu
             IMG="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-            docker build -f docker/Dockerfile.prebuilt -t "${IMG}:${RELEASE_TAG}-amd64" .
-            docker push "${IMG}:${RELEASE_TAG}-amd64"
+            docker build -f docker/Dockerfile.prebuilt -t "${IMG}:${RELEASE_TAG}-linux-amd64" .
+            docker push "${IMG}:${RELEASE_TAG}-linux-amd64"
         - name: await arm64 docker image
           type: cnb:await
           options:
             key: arm64-docker-pushed
-        - name: push multi-arch docker manifest
-          script: |
-            set -euo pipefail
-            IMG="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-            docker manifest create "${IMG}:${RELEASE_TAG}" \
-              --amend "${IMG}:${RELEASE_TAG}-amd64" \
-              --amend "${IMG}:${RELEASE_TAG}-arm64"
-            docker manifest push "${IMG}:${RELEASE_TAG}"
-            if [ "${PRE_RELEASE:-false}" != "true" ] && [ "${MAKE_LATEST:-true}" = "true" ]; then
-              docker manifest create "${IMG}:latest" \
-                --amend "${IMG}:${RELEASE_TAG}-amd64" \
-                --amend "${IMG}:${RELEASE_TAG}-arm64"
-              docker manifest push "${IMG}:latest"
-            fi
+        - name: push multi-arch docker manifest (tag only)
+          if: '[ "${PRE_RELEASE:-false}" = "true" ] || [ "${MAKE_LATEST:-true}" != "true" ]'
+          image: cnbcool/manifest:latest
+          settings:
+            target: "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${RELEASE_TAG}"
+            template: "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${RELEASE_TAG}-OS-ARCH"
+            platforms:
+              - linux/amd64
+              - linux/arm64
+        - name: push multi-arch docker manifest (with latest)
+          if: '[ "${PRE_RELEASE:-false}" != "true" ] && [ "${MAKE_LATEST:-true}" = "true" ]'
+          image: cnbcool/manifest:latest
+          settings:
+            target:
+              - "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${RELEASE_TAG}"
+              - "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest"
+            template: "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${RELEASE_TAG}-OS-ARCH"
+            platforms:
+              - linux/amd64
+              - linux/arm64
 
     - name: release-arm64
       runner:
@@ -363,12 +374,12 @@ main:
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
-          - /cache/cnb-cli-target:copy-on-write
+          - /cache/cnb-cli-target-arm64:copy-on-write
       services:
         - docker
       env:
         CARGO_TERM_COLOR: always
-        CARGO_TARGET_DIR: /cache/cnb-cli-target
+        CARGO_TARGET_DIR: /cache/cnb-cli-target-arm64
         RUSTFLAGS: "-D warnings"
       stages:
         - name: await tag validation
@@ -377,15 +388,16 @@ main:
             key: tag-ready
         - name: package arm64 linux archive
           script: |
-            set -euo pipefail
+            set -eu
+            export DEBIAN_FRONTEND=noninteractive
             apt-get update && apt-get install -y --no-install-recommends musl-tools
-            ./scripts/package-release.sh package "${RELEASE_TAG}" aarch64-unknown-linux-musl
+            bash ./scripts/package-release.sh package "${RELEASE_TAG}" aarch64-unknown-linux-musl
         - name: build and push arm64 docker image
           script: |
-            set -euo pipefail
+            set -eu
             IMG="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-            docker build -f docker/Dockerfile.prebuilt -t "${IMG}:${RELEASE_TAG}-arm64" .
-            docker push "${IMG}:${RELEASE_TAG}-arm64"
+            docker build -f docker/Dockerfile.prebuilt -t "${IMG}:${RELEASE_TAG}-linux-arm64" .
+            docker push "${IMG}:${RELEASE_TAG}-linux-arm64"
         - name: notify arm64 docker pushed
           type: cnb:resolve
           options:
@@ -492,12 +504,13 @@ main:
       stages:
         - name: package amd64 linux and windows archives
           script: |
-            set -euo pipefail
+            set -eu
+            export DEBIAN_FRONTEND=noninteractive
             apt-get update && apt-get install -y --no-install-recommends musl-tools gcc-mingw-w64-x86-64 zip
             DRY_TAG="v0.0.0-${CNB_COMMIT_SHORT:-dryrun}"
-            ./scripts/package-release.sh package "$DRY_TAG" x86_64-unknown-linux-musl
-            ./scripts/package-release.sh package "$DRY_TAG" x86_64-pc-windows-gnu --host-bin dist/docker/cnb
-            ./scripts/package-release.sh notes "$DRY_TAG"
+            bash ./scripts/package-release.sh package "$DRY_TAG" x86_64-unknown-linux-musl
+            bash ./scripts/package-release.sh package "$DRY_TAG" x86_64-pc-windows-gnu --host-bin dist/docker/cnb
+            bash ./scripts/package-release.sh notes "$DRY_TAG"
             (cd dist && sha256sum -c ./*.sha256)
             ls -lh dist/
 
@@ -510,18 +523,19 @@ main:
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
-          - /cache/cnb-cli-target:copy-on-write
+          - /cache/cnb-cli-target-arm64:copy-on-write
       env:
         CARGO_TERM_COLOR: always
-        CARGO_TARGET_DIR: /cache/cnb-cli-target
+        CARGO_TARGET_DIR: /cache/cnb-cli-target-arm64
         RUSTFLAGS: "-D warnings"
       stages:
         - name: package arm64 linux archive
           script: |
-            set -euo pipefail
+            set -eu
+            export DEBIAN_FRONTEND=noninteractive
             apt-get update && apt-get install -y --no-install-recommends musl-tools
             DRY_TAG="v0.0.0-${CNB_COMMIT_SHORT:-dryrun}"
-            ./scripts/package-release.sh package "$DRY_TAG" aarch64-unknown-linux-musl
+            bash ./scripts/package-release.sh package "$DRY_TAG" aarch64-unknown-linux-musl
             (cd dist && sha256sum -c ./*.sha256)
             ls -lh dist/
 
@@ -560,16 +574,16 @@ main:
               cargo test --all-targets
         - name: package amd64 linux and windows archives
           script: |
-            set -euo pipefail
+            set -eu
+            export DEBIAN_FRONTEND=noninteractive
             apt-get update && apt-get install -y --no-install-recommends musl-tools gcc-mingw-w64-x86-64 zip
-            ./scripts/package-release.sh package "${CNB_BRANCH}" x86_64-unknown-linux-musl
-            ./scripts/package-release.sh package "${CNB_BRANCH}" x86_64-pc-windows-gnu --host-bin dist/docker/cnb
-            ./scripts/package-release.sh notes "${CNB_BRANCH}"
+            bash ./scripts/package-release.sh package "${CNB_BRANCH}" x86_64-unknown-linux-musl
+            bash ./scripts/package-release.sh package "${CNB_BRANCH}" x86_64-pc-windows-gnu --host-bin dist/docker/cnb
+            bash ./scripts/package-release.sh notes "${CNB_BRANCH}"
         - name: create pre-release for hyphenated tag
           if: 'case "${CNB_BRANCH}" in *-*) exit 0 ;; *) exit 1 ;; esac'
           type: git:release
           options:
-            overlying: true
             title: "cnb-cli ${CNB_BRANCH}"
             descriptionFromFile: dist/RELEASE_NOTES.md
             preRelease: true
@@ -578,7 +592,6 @@ main:
           if: 'case "${CNB_BRANCH}" in *-*) exit 1 ;; *) exit 0 ;; esac'
           type: git:release
           options:
-            overlying: true
             title: "cnb-cli ${CNB_BRANCH}"
             descriptionFromFile: dist/RELEASE_NOTES.md
             preRelease: false
@@ -594,33 +607,34 @@ main:
               - "./dist/cnb-*"
         - name: build and push amd64 docker image
           script: |
-            set -euo pipefail
+            set -eu
             IMG="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-            docker build -f docker/Dockerfile.prebuilt -t "${IMG}:${CNB_BRANCH}-amd64" .
-            docker push "${IMG}:${CNB_BRANCH}-amd64"
+            docker build -f docker/Dockerfile.prebuilt -t "${IMG}:${CNB_BRANCH}-linux-amd64" .
+            docker push "${IMG}:${CNB_BRANCH}-linux-amd64"
         - name: await arm64 docker image
           type: cnb:await
           options:
             key: arm64-docker-pushed
-        - name: push multi-arch docker manifest
-          script: |
-            set -euo pipefail
-            IMG="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-            docker manifest create "${IMG}:${CNB_BRANCH}" \
-              --amend "${IMG}:${CNB_BRANCH}-amd64" \
-              --amend "${IMG}:${CNB_BRANCH}-arm64"
-            docker manifest push "${IMG}:${CNB_BRANCH}"
-            case "${CNB_BRANCH}" in
-              *-*)
-                echo "Skipping :latest tag for pre-release ${CNB_BRANCH}"
-                ;;
-              *)
-                docker manifest create "${IMG}:latest" \
-                  --amend "${IMG}:${CNB_BRANCH}-amd64" \
-                  --amend "${IMG}:${CNB_BRANCH}-arm64"
-                docker manifest push "${IMG}:latest"
-                ;;
-            esac
+        - name: push multi-arch docker manifest (pre-release)
+          if: 'case "${CNB_BRANCH}" in *-*) exit 0 ;; *) exit 1 ;; esac'
+          image: cnbcool/manifest:latest
+          settings:
+            target: "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${CNB_BRANCH}"
+            template: "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${CNB_BRANCH}-OS-ARCH"
+            platforms:
+              - linux/amd64
+              - linux/arm64
+        - name: push multi-arch docker manifest (formal release)
+          if: 'case "${CNB_BRANCH}" in *-*) exit 1 ;; *) exit 0 ;; esac'
+          image: cnbcool/manifest:latest
+          settings:
+            target:
+              - "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${CNB_BRANCH}"
+              - "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:latest"
+            template: "${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${CNB_BRANCH}-OS-ARCH"
+            platforms:
+              - linux/amd64
+              - linux/arm64
 
     - name: release-arm64
       runner:
@@ -631,25 +645,26 @@ main:
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
-          - /cache/cnb-cli-target:copy-on-write
+          - /cache/cnb-cli-target-arm64:copy-on-write
       services:
         - docker
       env:
         CARGO_TERM_COLOR: always
-        CARGO_TARGET_DIR: /cache/cnb-cli-target
+        CARGO_TARGET_DIR: /cache/cnb-cli-target-arm64
         RUSTFLAGS: "-D warnings"
       stages:
         - name: package arm64 linux archive
           script: |
-            set -euo pipefail
+            set -eu
+            export DEBIAN_FRONTEND=noninteractive
             apt-get update && apt-get install -y --no-install-recommends musl-tools
-            ./scripts/package-release.sh package "${CNB_BRANCH}" aarch64-unknown-linux-musl
+            bash ./scripts/package-release.sh package "${CNB_BRANCH}" aarch64-unknown-linux-musl
         - name: build and push arm64 docker image
           script: |
-            set -euo pipefail
+            set -eu
             IMG="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-            docker build -f docker/Dockerfile.prebuilt -t "${IMG}:${CNB_BRANCH}-arm64" .
-            docker push "${IMG}:${CNB_BRANCH}-arm64"
+            docker build -f docker/Dockerfile.prebuilt -t "${IMG}:${CNB_BRANCH}-linux-arm64" .
+            docker push "${IMG}:${CNB_BRANCH}-linux-arm64"
         - name: notify arm64 docker pushed
           type: cnb:resolve
           options:
