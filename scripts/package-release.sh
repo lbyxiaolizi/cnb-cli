@@ -145,8 +145,12 @@ cmd_package() {
         fi
       done
     fi
-    if ! cargo zigbuild --version >/dev/null 2>&1; then
-      echo "error: cross-compiling '${target}' on '${host_os}' requires cargo-zigbuild ('cargo zigbuild --version' failed)" >&2
+    if ! command -v cargo-zigbuild >/dev/null 2>&1 || ! cargo-zigbuild --version >/dev/null 2>&1; then
+      echo "error: cross-compiling '${target}' on '${host_os}' requires cargo-zigbuild ('cargo-zigbuild --version' failed)" >&2
+      exit 1
+    fi
+    if ! command -v zig >/dev/null 2>&1; then
+      echo "error: cross-compiling '${target}' on '${host_os}' requires zig in PATH" >&2
       exit 1
     fi
     # Disable Cargo's post-link Linux llvm-strip pass so Zig's ad-hoc Mach-O LC_CODE_SIGNATURE stays valid on Apple Silicon.
