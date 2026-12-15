@@ -30,20 +30,27 @@ $ cnb ai chat "explain the workspace lifecycle" --kb
 
 ### 1. Prebuilt Release Archives
 
-Every release publishes static binaries and SHA-256 checksums (bundling `cnb`/`cnb.exe`, `LICENSE`, bilingual READMEs, and `completions/` for all 5 shells):
+Every release publishes prebuilt binaries and SHA-256 checksums across GitHub Releases and CNB Releases (bundling `cnb`/`cnb.exe`, `LICENSE`, bilingual READMEs, and `completions/` for all 5 shells, plus a combined `SHA256SUMS.txt` on GitHub Releases):
 
-| Platform | Target Triple | Archive |
-| --- | --- | --- |
-| Linux x86_64 (static `musl`) | `x86_64-unknown-linux-musl` | `.tar.gz` + `.sha256` |
-| Linux ARM64 (static `musl`) | `aarch64-unknown-linux-musl` | `.tar.gz` + `.sha256` |
-| Windows x86_64 | `x86_64-pc-windows-gnu` | `.zip` + `.sha256` |
+| Platform | Target Triple | Archive | Channel |
+| --- | --- | --- | --- |
+| Linux x86_64 (static `musl`) | `x86_64-unknown-linux-musl` | `.tar.gz` + `.sha256` | GitHub Releases & CNB Releases |
+| Linux ARM64 (static `musl`) | `aarch64-unknown-linux-musl` | `.tar.gz` + `.sha256` | GitHub Releases & CNB Releases |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `.tar.gz` + `.sha256` | GitHub Releases |
+| macOS Intel (x86_64) | `x86_64-apple-darwin` | `.tar.gz` + `.sha256` | GitHub Releases |
+| Windows x86_64 (MSVC / GNU) | `x86_64-pc-windows-msvc` (GitHub)<br>`x86_64-pc-windows-gnu` (CNB) | `.zip` + `.sha256` | GitHub Releases & CNB Releases |
 
 ```bash
-# Download release assets from CNB Releases (or via an existing cnb binary)
 TAG="v0.1.0"
-cnb release download "$TAG" -R lbyxiaolizi/cnb-cli -p "*x86_64-unknown-linux-musl*"
 
-# Verify SHA-256 checksum & install
+# Option A: Download from GitHub Releases (all 5 Linux / macOS / Windows targets)
+gh release download "$TAG" -R lbyxiaolizi/cnb-cli -p "*aarch64-apple-darwin*"
+shasum -a 256 -c "cnb-${TAG}-aarch64-apple-darwin.tar.gz.sha256"
+tar -xzf "cnb-${TAG}-aarch64-apple-darwin.tar.gz"
+sudo install -m 0755 "cnb-${TAG}-aarch64-apple-darwin/cnb" /usr/local/bin/cnb
+
+# Option B: Download from CNB Releases (or via an existing cnb binary)
+cnb release download "$TAG" -R lbyxiaolizi/cnb-cli -p "*x86_64-unknown-linux-musl*"
 sha256sum -c "cnb-${TAG}-x86_64-unknown-linux-musl.tar.gz.sha256"
 tar -xzf "cnb-${TAG}-x86_64-unknown-linux-musl.tar.gz"
 sudo install -m 0755 "cnb-${TAG}-x86_64-unknown-linux-musl/cnb" /usr/local/bin/cnb
@@ -374,11 +381,23 @@ cargo fmt --all -- --check
 
 ### Continuous Integration & Multi-Arch Release Pipelines
 
-The repository ships both GitHub Actions (`.github/workflows/ci.yml`, using Node 24-native `actions/checkout@v7` across Linux, macOS, and Windows) and CNB cloud-native pipelines (`.cnb.yml` + `.cnb/web_trigger.yml` + `scripts/package-release.sh`):
+The repository ships both GitHub Actions (`.github/workflows/ci.yml` + `.github/workflows/release.yml`, 100% Node 24-native with zero Node 20 deprecation warnings) and CNB cloud-native pipelines (`.cnb.yml` + `.cnb/web_trigger.yml` + `scripts/package-release.sh`):
 
-* **CI & Dry-Run Packaging**: Every push to `main` and pull request runs `rustfmt`, `clippy -D warnings`, full unit + E2E tests, and release smoke checks. Any branch can also trigger **"全平台打包预演 (Dry-Run)"** (`web_trigger_package_check`) in the CNB Web UI.
-* **Three Automated Release Triggers** (coordinating native `amd64` + `arm64:v8` builders via `cnb:resolve`/`cnb:await` to create the CNB Release, attach all archives + `.sha256` checksums, and push multi-arch Docker manifests to `docker.cnb.cool/lbyxiaolizi/cnb-cli:<tag>` and `:latest`):
-  1. **Git Tag Push**:
+* **CI & Dry-Run Packaging**:
+  * Every push to `main` and pull request runs `rustfmt`, `clippy -D warnings`, and full unit + E2E tests on both GitHub Actions (Linux, macOS, Windows) and CNB.
+  * **GitHub 5-Target Dry-Run**: `gh workflow run release.yml -R lbyxiaolizi/cnb-cli -f dry_run=true` builds and verifies all 5 platform archives without creating a GitHub Release.
+  * **CNB Dry-Run**: Click **"全平台打包预演 (Dry-Run)"** (`web_trigger_package_check`) on any branch in the CNB Web UI.
+* **Automated GitHub Releases (all 5 Linux / macOS / Windows targets + `SHA256SUMS.txt`)**:
+  1. **Push a Git tag to GitHub**:
+     ```bash
+     git tag v0.1.0 && git push github v0.1.0
+     ```
+  2. **Manual `workflow_dispatch` via GitHub Actions / `gh`**:
+     ```bash
+     gh workflow run release.yml -R lbyxiaolizi/cnb-cli -f tag=v0.1.0 -f prerelease=false
+     ```
+* **Automated CNB Releases & Multi-Arch Docker Images** (coordinating native `amd64` + `arm64:v8` builders via `cnb:resolve`/`cnb:await` to create the CNB Release, attach archives + `.sha256` checksums, and push multi-arch Docker manifests to `docker.cnb.cool/lbyxiaolizi/cnb-cli:<tag>` and `:latest`):
+  1. **Push a Git tag to CNB**:
      ```bash
      git tag v0.1.0 && git push origin v0.1.0
      ```

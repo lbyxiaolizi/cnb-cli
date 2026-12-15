@@ -1,0 +1,284 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0; optional when dry_run is true)"
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "Mark release as pre-release"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Build and verify all 5 platform archives without creating a GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            targets: x86_64-unknown-linux-musl
+          - name: linux-aarch64
+            os: ubuntu-24.04-arm
+            targets: aarch64-unknown-linux-musl
+          - name: macos
+            os: macos-latest
+            targets: aarch64-apple-darwin, x86_64-apple-darwin
+          - name: windows-x86_64
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve release tag
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            TAG="$REF_NAME"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            TAG="$INPUT_TAG"
+          elif [[ "$INPUT_DRY_RUN" == "true" ]]; then
+            TAG="v0.0.0-dryrun"
+          else
+            echo "error: workflow_dispatch requires a non-empty 'tag' input unless 'dry_run' is true" >&2
+            exit 1
+          fi
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "error: invalid release tag '${TAG}'" >&2
+            exit 1
+          fi
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "Resolved release tag: ${TAG}"
+
+      - name: Install musl toolchain
+        if: startsWith(matrix.name, 'linux-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc musl-tools
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      - name: Package Linux x86_64 archive
+        if: matrix.name == 'linux-x86_64'
+        shell: bash
+        run: bash scripts/package-release.sh package "$TAG" x86_64-unknown-linux-musl
+
+      - name: Package Linux ARM64 archive
+        if: matrix.name == 'linux-aarch64'
+        shell: bash
+        run: bash scripts/package-release.sh package "$TAG" aarch64-unknown-linux-musl
+
+      - name: Package macOS Apple Silicon and Intel archives
+        if: matrix.name == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/package-release.sh package "$TAG" aarch64-apple-darwin
+          bash scripts/package-release.sh package "$TAG" x86_64-apple-darwin \
+            --host-bin "${CARGO_TARGET_DIR:-target}/aarch64-apple-darwin/release/cnb"
+
+      - name: Package Windows x86_64 archive
+        if: matrix.name == 'windows-x86_64'
+        shell: bash
+        run: bash scripts/package-release.sh package "$TAG" x86_64-pc-windows-msvc
+
+      - name: Upload platform release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets-${{ matrix.name }}
+          path: |
+            dist/cnb-*
+            !dist/docker/**
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: publish
+    needs: build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            TAG="$REF_NAME"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            TAG="$INPUT_TAG"
+          elif [[ "$INPUT_DRY_RUN" == "true" ]]; then
+            TAG="v0.0.0-dryrun"
+          else
+            echo "error: workflow_dispatch requires a non-empty 'tag' input unless 'dry_run' is true" >&2
+            exit 1
+          fi
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "error: invalid release tag '${TAG}'" >&2
+            exit 1
+          fi
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "Resolved release tag: ${TAG}"
+
+      - name: Download all platform release assets
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-assets-*
+          merge-multiple: true
+          path: dist
+
+      - name: Verify archives and generate release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -la dist
+          for target in \
+            x86_64-unknown-linux-musl \
+            aarch64-unknown-linux-musl \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin; do
+            test -f "dist/cnb-${TAG}-${target}.tar.gz"
+            test -f "dist/cnb-${TAG}-${target}.tar.gz.sha256"
+          done
+          test -f "dist/cnb-${TAG}-x86_64-pc-windows-msvc.zip"
+          test -f "dist/cnb-${TAG}-x86_64-pc-windows-msvc.zip.sha256"
+
+          (
+            cd dist
+            sha256sum -c ./*.sha256
+          )
+
+          bash scripts/package-release.sh notes "$TAG"
+          test -f dist/RELEASE_NOTES.md
+          test -f dist/SHA256SUMS.txt
+
+          (
+            cd dist
+            sha256sum -c SHA256SUMS.txt
+          )
+
+      - name: Upload combined release bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-bundle
+          path: |
+            dist/cnb-*
+            dist/SHA256SUMS.txt
+            dist/RELEASE_NOTES.md
+            !dist/docker/**
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.dry_run != true && inputs.dry_run != 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ "${INPUT_DRY_RUN:-false}" == "true" ]]; then
+            echo "Dry run enabled; skipping GitHub Release publication."
+            exit 0
+          fi
+
+          IS_PRERELEASE="false"
+          if [[ "${INPUT_PRERELEASE:-false}" == "true" || "$TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          assets=()
+          shopt -s nullglob
+          for f in dist/cnb-* dist/SHA256SUMS.txt; do
+            if [[ -f "$f" ]]; then
+              assets+=("$f")
+            fi
+          done
+          shopt -u nullglob
+
+          if [[ ${#assets[@]} -eq 0 ]]; then
+            echo "error: no release assets found in dist/" >&2
+            exit 1
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Updating existing GitHub Release ${TAG} (prerelease=${IS_PRERELEASE})..."
+            edit_flags=(
+              --title "cnb-cli ${TAG}"
+              --notes-file dist/RELEASE_NOTES.md
+              "--prerelease=${IS_PRERELEASE}"
+            )
+            if [[ "$IS_PRERELEASE" == "false" ]]; then
+              edit_flags+=( --latest )
+            fi
+            gh release edit "$TAG" "${edit_flags[@]}"
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            echo "Creating GitHub Release ${TAG} (prerelease=${IS_PRERELEASE})..."
+            create_flags=(
+              --target "$GITHUB_SHA"
+              --title "cnb-cli ${TAG}"
+              --notes-file dist/RELEASE_NOTES.md
+            )
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              create_flags+=( --prerelease )
+            else
+              create_flags+=( --latest )
+            fi
+            gh release create "$TAG" "${assets[@]}" "${create_flags[@]}"
+          fi

@@ -46,20 +46,27 @@ $ cnb ai chat "梳理当前仓库的鉴权与配置架构" --kb
 
 ### 1. 下载预编译二进制包（Prebuilt Releases）
 
-每次发版均通过 CNB 云原生双架构流水线自动产出静态编译二进制与 SHA-256 校验文件（包内附带 `cnb`/`cnb.exe`、`LICENSE`、中英文档及 `completions/` 五种 Shell 补全脚本）：
+GitHub Releases 与 CNB Releases 每次发版均自动产出预编译二进制包与 SHA-256 校验文件（包内附带 `cnb`/`cnb.exe`、`LICENSE`、中英文档及 `completions/` 五种 Shell 补全脚本；GitHub Releases 额外汇总 `SHA256SUMS.txt`）：
 
-| 平台与架构 | Target 标识 | 归档格式 |
-| --- | --- | --- |
-| Linux x86_64（静态 `musl`） | `x86_64-unknown-linux-musl` | `.tar.gz` + `.sha256` |
-| Linux ARM64（静态 `musl`） | `aarch64-unknown-linux-musl` | `.tar.gz` + `.sha256` |
-| Windows x86_64 | `x86_64-pc-windows-gnu` | `.zip` + `.sha256` |
+| 平台与架构 | Target 标识 | 归档格式 | 发布渠道 |
+| --- | --- | --- | --- |
+| Linux x86_64（静态 `musl`） | `x86_64-unknown-linux-musl` | `.tar.gz` + `.sha256` | GitHub Releases & CNB Releases |
+| Linux ARM64（静态 `musl`） | `aarch64-unknown-linux-musl` | `.tar.gz` + `.sha256` | GitHub Releases & CNB Releases |
+| macOS Apple Silicon（M 系列） | `aarch64-apple-darwin` | `.tar.gz` + `.sha256` | GitHub Releases |
+| macOS Intel（x86_64） | `x86_64-apple-darwin` | `.tar.gz` + `.sha256` | GitHub Releases |
+| Windows x86_64（MSVC / GNU） | `x86_64-pc-windows-msvc`（GitHub）<br>`x86_64-pc-windows-gnu`（CNB） | `.zip` + `.sha256` | GitHub Releases & CNB Releases |
 
 ```bash
-# 从 CNB Release 页面下载对应架构压缩包（或使用已有 cnb 按通配符拉取附件）
 TAG="v0.1.0"
-cnb release download "$TAG" -R lbyxiaolizi/cnb-cli -p "*x86_64-unknown-linux-musl*"
 
-# 校验 SHA-256 并安装至系统 PATH
+# 方式 A：从 GitHub Releases 下载（支持 Linux / macOS Apple Silicon & Intel / Windows 全部 5 个平台）
+gh release download "$TAG" -R lbyxiaolizi/cnb-cli -p "*aarch64-apple-darwin*"
+shasum -a 256 -c "cnb-${TAG}-aarch64-apple-darwin.tar.gz.sha256"
+tar -xzf "cnb-${TAG}-aarch64-apple-darwin.tar.gz"
+sudo install -m 0755 "cnb-${TAG}-aarch64-apple-darwin/cnb" /usr/local/bin/cnb
+
+# 方式 B：从 CNB Releases 下载（或使用已有 cnb 按通配符拉取附件）
+cnb release download "$TAG" -R lbyxiaolizi/cnb-cli -p "*x86_64-unknown-linux-musl*"
 sha256sum -c "cnb-${TAG}-x86_64-unknown-linux-musl.tar.gz.sha256"
 tar -xzf "cnb-${TAG}-x86_64-unknown-linux-musl.tar.gz"
 sudo install -m 0755 "cnb-${TAG}-x86_64-unknown-linux-musl/cnb" /usr/local/bin/cnb
@@ -355,11 +362,23 @@ cargo fmt --all -- --check                 # 代码格式一致性检查
 
 ### 持续集成与一键多架构发版流水线
 
-仓库同时配置了 GitHub Actions（`.github/workflows/ci.yml`，基于原生 Node 24 `actions/checkout@v7` 覆盖 Linux / macOS / Windows 矩阵）与 CNB 云原生流水线（`.cnb.yml` + `.cnb/web_trigger.yml` + `scripts/package-release.sh`）：
+仓库同时配置了 GitHub Actions（`.github/workflows/ci.yml` + `.github/workflows/release.yml`，全部基于原生 Node 24 Actions，零 Node 20 弃用告警）与 CNB 云原生流水线（`.cnb.yml` + `.cnb/web_trigger.yml` + `scripts/package-release.sh`）：
 
-* **日常 CI 与打包预演**：`main` 推送与所有 PR 自动执行 `rustfmt`、`clippy -D warnings`、全量单测/E2E 测试与 Release 构建校验；任意分支可在 CNB Web 界面点击 **「全平台打包预演 (Dry-Run)」** 并行验证三平台交叉打包与 SHA-256 校验。
-* **三种自动化发版触发方式**（自动协同 `amd64` + `arm64:v8` 原生构建节点，创建 CNB Release、上传三平台归档与 `.sha256` 附件，并推送多架构 Docker Manifest `docker.cnb.cool/lbyxiaolizi/cnb-cli:<tag>` 及 `:latest`）：
-  1. **推送 Git 版本标签**：
+* **日常 CI 与打包预演**：
+  * `main` 推送与所有 PR 在 GitHub Actions（Linux / macOS / Windows 矩阵）与 CNB 流水线上同步执行 `rustfmt`、`clippy -D warnings` 与全量单测/E2E 测试。
+  * **GitHub 5 平台打包预演**：执行 `gh workflow run release.yml -R lbyxiaolizi/cnb-cli -f dry_run=true`（不创建 GitHub Release）。
+  * **CNB 打包预演**：任意分支在 CNB Web 界面点击 **「全平台打包预演 (Dry-Run)」**（`web_trigger_package_check`）。
+* **GitHub Releases 自动化发版（覆盖全部 5 个目标平台 + `SHA256SUMS.txt`）**：
+  1. **推送 Git 版本标签至 GitHub**：
+     ```bash
+     git tag v0.1.0 && git push github v0.1.0
+     ```
+  2. **通过 GitHub Actions `workflow_dispatch` 手动触发**：
+     ```bash
+     gh workflow run release.yml -R lbyxiaolizi/cnb-cli -f tag=v0.1.0 -f prerelease=false
+     ```
+* **CNB Releases 与多架构 Docker 自动化发版**（协同 `amd64` + `arm64:v8` 原生构建节点，创建 CNB Release、上传归档与 `.sha256` 附件，并推送多架构 Docker Manifest `docker.cnb.cool/lbyxiaolizi/cnb-cli:<tag>` 及 `:latest`）：
+  1. **推送 Git 版本标签至 CNB**：
      ```bash
      git tag v0.1.0 && git push origin v0.1.0
      ```
