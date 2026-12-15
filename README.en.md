@@ -28,12 +28,45 @@ $ cnb ai chat "explain the workspace lifecycle" --kb
 
 ## Install
 
+### 1. Prebuilt Release Archives
+
+Every release publishes static binaries and SHA-256 checksums (bundling `cnb`/`cnb.exe`, `LICENSE`, bilingual READMEs, and `completions/` for all 5 shells):
+
+| Platform | Target Triple | Archive |
+| --- | --- | --- |
+| Linux x86_64 (static `musl`) | `x86_64-unknown-linux-musl` | `.tar.gz` + `.sha256` |
+| Linux ARM64 (static `musl`) | `aarch64-unknown-linux-musl` | `.tar.gz` + `.sha256` |
+| Windows x86_64 | `x86_64-pc-windows-gnu` | `.zip` + `.sha256` |
+
 ```bash
-cargo install --path .        # install `cnb` into ~/.cargo/bin
-cargo build --release         # binary at target/release/cnb
+# Download release assets from CNB Releases (or via an existing cnb binary)
+TAG="v0.1.0"
+cnb release download "$TAG" -R lbyxiaolizi/cnb-cli -p "*x86_64-unknown-linux-musl*"
+
+# Verify SHA-256 checksum & install
+sha256sum -c "cnb-${TAG}-x86_64-unknown-linux-musl.tar.gz.sha256"
+tar -xzf "cnb-${TAG}-x86_64-unknown-linux-musl.tar.gz"
+sudo install -m 0755 "cnb-${TAG}-x86_64-unknown-linux-musl/cnb" /usr/local/bin/cnb
+cnb --version
 ```
 
-Requires Rust 1.85+ (edition 2024).
+### 2. Multi-Arch Docker Image (`linux/amd64` & `linux/arm64`)
+
+Prebuilt Alpine image bundling `cnb`, `git`, `openssh-client`, `rsync`, and `ca-certificates`:
+
+```bash
+docker run --rm -e CNB_TOKEN="$CNB_TOKEN" \
+  docker.cnb.cool/lbyxiaolizi/cnb-cli:latest status
+```
+
+### 3. Build from Source
+
+Requires **Rust 1.85+** (edition 2024):
+
+```bash
+cargo install --path .        # install `cnb` into ~/.cargo/bin
+cargo build --release         # optimized LTO + stripped binary at target/release/cnb
+```
 
 ## Getting started
 
@@ -327,7 +360,9 @@ cnb completion power-shell > cnb.ps1
 cnb completion elvish > ~/.config/elvish/lib/cnb.elv
 ```
 
-## Building & Testing
+## Building, Testing & Automated CI / Releases
+
+### Local Build & Verification
 
 ```bash
 cargo build                              # debug binary
@@ -337,6 +372,26 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
+### Continuous Integration & Multi-Arch Release Pipelines
+
+The repository ships both GitHub Actions (`.github/workflows/ci.yml`, using Node 24-native `actions/checkout@v7` across Linux, macOS, and Windows) and CNB cloud-native pipelines (`.cnb.yml` + `.cnb/web_trigger.yml` + `scripts/package-release.sh`):
+
+* **CI & Dry-Run Packaging**: Every push to `main` and pull request runs `rustfmt`, `clippy -D warnings`, full unit + E2E tests, and release smoke checks. Any branch can also trigger **"全平台打包预演 (Dry-Run)"** (`web_trigger_package_check`) in the CNB Web UI.
+* **Three Automated Release Triggers** (coordinating native `amd64` + `arm64:v8` builders via `cnb:resolve`/`cnb:await` to create the CNB Release, attach all archives + `.sha256` checksums, and push multi-arch Docker manifests to `docker.cnb.cool/lbyxiaolizi/cnb-cli:<tag>` and `:latest`):
+  1. **Git Tag Push**:
+     ```bash
+     git tag v0.1.0 && git push origin v0.1.0
+     ```
+  2. **CNB Web UI Button**: On `main`, click **"发布新版本 (Release)"** (`web_trigger_release`) and enter `RELEASE_TAG` (e.g. `v0.1.0`).
+  3. **CLI / API Trigger**:
+     ```bash
+     cnb run rerun -R lbyxiaolizi/cnb-cli -b main \
+       -e api_trigger_release \
+       --env RELEASE_TAG=v0.1.0 \
+       --env PRE_RELEASE=false \
+       --env MAKE_LATEST=true
+     ```
+
 ## License
 
-MIT
+[MIT](./LICENSE)

@@ -44,6 +44,39 @@ $ cnb ai chat "梳理当前仓库的鉴权与配置架构" --kb
 
 ## 安装与构建
 
+### 1. 下载预编译二进制包（Prebuilt Releases）
+
+每次发版均通过 CNB 云原生双架构流水线自动产出静态编译二进制与 SHA-256 校验文件（包内附带 `cnb`/`cnb.exe`、`LICENSE`、中英文档及 `completions/` 五种 Shell 补全脚本）：
+
+| 平台与架构 | Target 标识 | 归档格式 |
+| --- | --- | --- |
+| Linux x86_64（静态 `musl`） | `x86_64-unknown-linux-musl` | `.tar.gz` + `.sha256` |
+| Linux ARM64（静态 `musl`） | `aarch64-unknown-linux-musl` | `.tar.gz` + `.sha256` |
+| Windows x86_64 | `x86_64-pc-windows-gnu` | `.zip` + `.sha256` |
+
+```bash
+# 从 CNB Release 页面下载对应架构压缩包（或使用已有 cnb 按通配符拉取附件）
+TAG="v0.1.0"
+cnb release download "$TAG" -R lbyxiaolizi/cnb-cli -p "*x86_64-unknown-linux-musl*"
+
+# 校验 SHA-256 并安装至系统 PATH
+sha256sum -c "cnb-${TAG}-x86_64-unknown-linux-musl.tar.gz.sha256"
+tar -xzf "cnb-${TAG}-x86_64-unknown-linux-musl.tar.gz"
+sudo install -m 0755 "cnb-${TAG}-x86_64-unknown-linux-musl/cnb" /usr/local/bin/cnb
+cnb --version
+```
+
+### 2. 多架构 Docker 容器镜像（`linux/amd64` & `linux/arm64`）
+
+镜像内置静态 `cnb` 二进制以及 `git`、`openssh-client`、`rsync`、`ca-certificates`，适合在容器化流水线中开箱即用：
+
+```bash
+docker run --rm -e CNB_TOKEN="$CNB_TOKEN" \
+  docker.cnb.cool/lbyxiaolizi/cnb-cli:latest status
+```
+
+### 3. 从源码编译
+
 环境要求：**Rust 1.85+**（Rust Edition 2024）。
 
 ```bash
@@ -308,7 +341,9 @@ cnb completion elvish > ~/.config/elvish/lib/cnb.elv
 
 ---
 
-## 本地开发、构建与测试
+## 本地开发、构建、测试与自动化发版（CI / Release）
+
+### 本地构建与验证
 
 ```bash
 cargo build                                # 编译 Debug 二进制（target/debug/cnb）
@@ -318,6 +353,26 @@ cargo clippy --all-targets -- -D warnings  # 零警告 Clippy 静态检查
 cargo fmt --all -- --check                 # 代码格式一致性检查
 ```
 
+### 持续集成与一键多架构发版流水线
+
+仓库同时配置了 GitHub Actions（`.github/workflows/ci.yml`，基于原生 Node 24 `actions/checkout@v7` 覆盖 Linux / macOS / Windows 矩阵）与 CNB 云原生流水线（`.cnb.yml` + `.cnb/web_trigger.yml` + `scripts/package-release.sh`）：
+
+* **日常 CI 与打包预演**：`main` 推送与所有 PR 自动执行 `rustfmt`、`clippy -D warnings`、全量单测/E2E 测试与 Release 构建校验；任意分支可在 CNB Web 界面点击 **「全平台打包预演 (Dry-Run)」** 并行验证三平台交叉打包与 SHA-256 校验。
+* **三种自动化发版触发方式**（自动协同 `amd64` + `arm64:v8` 原生构建节点，创建 CNB Release、上传三平台归档与 `.sha256` 附件，并推送多架构 Docker Manifest `docker.cnb.cool/lbyxiaolizi/cnb-cli:<tag>` 及 `:latest`）：
+  1. **推送 Git 版本标签**：
+     ```bash
+     git tag v0.1.0 && git push origin v0.1.0
+     ```
+  2. **CNB Web 界面按钮发版**：在 `main` 分支页面点击 **「发布新版本 (Release)」**（`web_trigger_release`），填写 `RELEASE_TAG`（如 `v0.1.0`）并选择是否为预发布版本。
+  3. **通过 `cnb` 命令行 API 远程触发发版**：
+     ```bash
+     cnb run rerun -R lbyxiaolizi/cnb-cli -b main \
+       -e api_trigger_release \
+       --env RELEASE_TAG=v0.1.0 \
+       --env PRE_RELEASE=false \
+       --env MAKE_LATEST=true
+     ```
+
 ## 开源许可
 
-MIT
+[MIT](./LICENSE)

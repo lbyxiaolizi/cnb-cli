@@ -1,0 +1,9 @@
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates git openssh-client rsync
+
+COPY dist/docker/cnb /usr/local/bin/cnb
+RUN chmod +x /usr/local/bin/cnb
+
+WORKDIR /workspace
+ENTRYPOINT ["cnb"]
