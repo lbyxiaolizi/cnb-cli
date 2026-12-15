@@ -28,7 +28,25 @@ $ cnb ai chat "explain the workspace lifecycle" --kb
 
 ## Install
 
-### 1. Prebuilt Release Archives
+### 1. Homebrew (`macOS` / `Linux`)
+
+Install the prebuilt binary together with `bash`, `zsh`, and `fish` shell completions via the official [`lbyxiaolizi/homebrew-lbyxiaolizi`](https://github.com/lbyxiaolizi/homebrew-lbyxiaolizi) tap (`macOS` Apple Silicon / Intel & `Linux` x86_64 / ARM64):
+
+```bash
+# Direct one-liner (the `lbyxiaolizi/lbyxiaolizi/cnb-cli` alias works identically)
+brew install lbyxiaolizi/lbyxiaolizi/cnb
+
+# Or tap first, then install
+brew tap lbyxiaolizi/lbyxiaolizi && brew install cnb
+
+# Upgrade to the latest release / build from latest `main`
+brew update && brew upgrade cnb
+brew install --HEAD lbyxiaolizi/lbyxiaolizi/cnb
+```
+
+> **Tip (Homebrew 7+)**: If `brew` prompts `Refusing to load formula ... from untrusted tap lbyxiaolizi/lbyxiaolizi`, run `brew trust --tap lbyxiaolizi/lbyxiaolizi` before installing.
+
+### 2. Prebuilt Release Archives
 
 Every release publishes prebuilt binaries and SHA-256 checksums across GitHub Releases and CNB Releases (bundling `cnb`/`cnb.exe`, `LICENSE`, bilingual READMEs, and `completions/` for all 5 shells, plus a combined `SHA256SUMS.txt` on GitHub Releases):
 
@@ -57,7 +75,7 @@ sudo install -m 0755 "cnb-${TAG}-x86_64-unknown-linux-musl/cnb" /usr/local/bin/c
 cnb --version
 ```
 
-### 2. Multi-Arch Docker Image (`linux/amd64` & `linux/arm64`)
+### 3. Multi-Arch Docker Image (`linux/amd64` & `linux/arm64`)
 
 Prebuilt Alpine image bundling `cnb`, `git`, `openssh-client`, `rsync`, and `ca-certificates`:
 
@@ -66,7 +84,7 @@ docker run --rm -e CNB_TOKEN="$CNB_TOKEN" \
   docker.cnb.cool/lbyxiaolizi/cnb-cli:latest status
 ```
 
-### 3. Build from Source
+### 4. Build from Source
 
 Requires **Rust 1.85+** (edition 2024):
 

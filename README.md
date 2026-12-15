@@ -44,7 +44,25 @@ $ cnb ai chat "梳理当前仓库的鉴权与配置架构" --kb
 
 ## 安装与构建
 
-### 1. 下载预编译二进制包（Prebuilt Releases）
+### 1. Homebrew（`macOS` / `Linux`）
+
+通过官方 Tap 软件源 [`lbyxiaolizi/homebrew-lbyxiaolizi`](https://github.com/lbyxiaolizi/homebrew-lbyxiaolizi) 一键安装预编译二进制包，并自动部署 `bash`、`zsh`、`fish` 补全脚本（支持 `macOS` Apple Silicon / Intel 与 `Linux` x86_64 / ARM64）：
+
+```bash
+# 直接安装（也可使用等价别名 lbyxiaolizi/lbyxiaolizi/cnb-cli）
+brew install lbyxiaolizi/lbyxiaolizi/cnb
+
+# 或先添加 Tap 源再安装
+brew tap lbyxiaolizi/lbyxiaolizi && brew install cnb
+
+# 升级至最新正式版 / 从最新 main 分支源码构建
+brew update && brew upgrade cnb
+brew install --HEAD lbyxiaolizi/lbyxiaolizi/cnb
+```
+
+> **提示（Homebrew 7+）**：若终端提示 `Refusing to load formula ... from untrusted tap lbyxiaolizi/lbyxiaolizi`，请先执行 `brew trust --tap lbyxiaolizi/lbyxiaolizi` 信任该 Tap 源后再安装。
+
+### 2. 下载预编译二进制包（Prebuilt Releases）
 
 GitHub Releases 与 CNB Releases 每次发版均自动产出预编译二进制包与 SHA-256 校验文件（包内附带 `cnb`/`cnb.exe`、`LICENSE`、中英文档及 `completions/` 五种 Shell 补全脚本；GitHub Releases 额外汇总 `SHA256SUMS.txt`）：
 
@@ -73,7 +91,7 @@ sudo install -m 0755 "cnb-${TAG}-x86_64-unknown-linux-musl/cnb" /usr/local/bin/c
 cnb --version
 ```
 
-### 2. 多架构 Docker 容器镜像（`linux/amd64` & `linux/arm64`）
+### 3. 多架构 Docker 容器镜像（`linux/amd64` & `linux/arm64`）
 
 镜像内置静态 `cnb` 二进制以及 `git`、`openssh-client`、`rsync`、`ca-certificates`，适合在容器化流水线中开箱即用：
 
@@ -82,7 +100,7 @@ docker run --rm -e CNB_TOKEN="$CNB_TOKEN" \
   docker.cnb.cool/lbyxiaolizi/cnb-cli:latest status
 ```
 
-### 3. 从源码编译
+### 4. 从源码编译
 
 环境要求：**Rust 1.85+**（Rust Edition 2024）。
 
