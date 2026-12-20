@@ -1,12 +1,11 @@
-//! Command-line surface definition.
-//!
-//! Structure mirrors `gh` so muscle memory carries over: resource groups
-//! (`pr`, `issue`, `repo`, `release`, `run`, `org`, `auth`) with
-//! `list/view/create/…` subcommands, plus global `--repo`, `--json`, and
-//! `--template` flags.
+//! Command-line surface definition mirroring `gh` conventions.
 
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{ArgMatches, Args, Command, CommandFactory, Parser, Subcommand};
 
+use crate::cmd::{
+    ai, api, auth, browse, completion, config_cmd, git_credential, issue, mcp, npc, org, pr,
+    release, repo, run, search, status, user, workspace,
+};
 pub use crate::output::Format;
 
 #[derive(Debug, Parser)]
@@ -41,7 +40,7 @@ pub struct Cli {
     pub command: Commands,
 }
 
-/// Shared output flags, available on every read command.
+/// Shared output flags available on every read command.
 #[derive(Debug, Args, Clone, Default)]
 pub struct OutputArgs {
     /// Output JSON with the specified fields
@@ -65,51 +64,7 @@ pub struct OutputArgs {
     pub paginate: bool,
 }
 
-/// Decide the output mode from the parsed arguments.
-///
-/// `OutputArgs` is flattened into each subcommand, so the flag can appear at
-/// any depth. Walking the match tree here means every command gets JSON mode
-/// for free without repeating the check.
-pub fn detect_format(matches: &clap::ArgMatches) -> Format {
-    if has_flag(matches, "json") || detect_jq(matches).is_some() {
-        Format::Json
-    } else {
-        Format::Table
-    }
-}
-
-/// Extract `--jq` from whichever subcommand level supplied it.
-pub fn detect_jq(matches: &clap::ArgMatches) -> Option<String> {
-    if matches.try_contains_id("jq").is_ok() {
-        if let Ok(Some(val)) = matches.try_get_one::<String>("jq") {
-            return Some(val.clone());
-        }
-    }
-    matches.subcommand().and_then(|(_, sub)| detect_jq(sub))
-}
-
-/// True when `id` was supplied at this level or any subcommand level.
-fn has_flag(matches: &clap::ArgMatches, id: &str) -> bool {
-    if matches.try_contains_id(id).unwrap_or(false) {
-        return true;
-    }
-    matches
-        .subcommand()
-        .map(|(_, sub)| has_flag(sub, id))
-        .unwrap_or(false)
-}
-
 impl OutputArgs {
-    /// `--json` present (with or without fields) selects JSON mode.
-    #[allow(dead_code)]
-    pub fn format(&self) -> Format {
-        if self.json.is_some() || self.jq.is_some() {
-            Format::Json
-        } else {
-            Format::Table
-        }
-    }
-
     pub fn fields(&self) -> Vec<String> {
         self.json.clone().unwrap_or_default()
     }
@@ -120,77 +75,101 @@ impl OutputArgs {
     }
 }
 
+/// Decide the output mode from the parsed arguments at any subcommand depth.
+pub fn detect_format(matches: &ArgMatches) -> Format {
+    if has_flag(matches, "json") || detect_jq(matches).is_some() {
+        Format::Json
+    } else {
+        Format::Table
+    }
+}
+
+/// Extract `--jq` from whichever subcommand level supplied it.
+pub fn detect_jq(matches: &ArgMatches) -> Option<String> {
+    if let Ok(Some(val)) = matches.try_get_one::<String>("jq") {
+        return Some(val.clone());
+    }
+    matches.subcommand().and_then(|(_, sub)| detect_jq(sub))
+}
+
+fn has_flag(matches: &ArgMatches, id: &str) -> bool {
+    matches.try_contains_id(id).unwrap_or(false)
+        || matches
+            .subcommand()
+            .is_some_and(|(_, sub)| has_flag(sub, id))
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Authenticate with a CNB host
-    Auth(crate::cmd::auth::AuthArgs),
+    Auth(auth::AuthArgs),
 
     /// Show running cloud workspaces and open issues across repositories
-    Status(crate::cmd::status::StatusArgs),
+    Status(status::StatusArgs),
 
     /// Manage cloud-native dev workspaces, images, and compute profiles
     #[command(visible_aliases = ["ws", "cs", "dev"], alias = "codespace")]
-    Workspace(crate::cmd::workspace::WorkspaceArgs),
+    Workspace(workspace::WorkspaceArgs),
 
     /// Manage repositories
-    Repo(crate::cmd::repo::RepoArgs),
+    Repo(repo::RepoArgs),
 
     /// Manage merge requests
-    Pr(crate::cmd::pr::PrArgs),
+    Pr(pr::PrArgs),
 
     /// Check out a merge request locally (shortcut for `cnb pr checkout`)
     #[command(name = "co")]
-    Co(crate::cmd::pr::CheckoutArgs),
+    Co(pr::CheckoutArgs),
 
     /// Manage issues
-    Issue(crate::cmd::issue::IssueArgs),
+    Issue(issue::IssueArgs),
 
     /// Manage repository labels (shortcut for `cnb repo label`)
-    Label(crate::cmd::repo::LabelArgs),
+    Label(repo::LabelArgs),
 
     /// Manage releases
-    Release(crate::cmd::release::ReleaseArgs),
+    Release(release::ReleaseArgs),
 
     /// Work with pipelines
-    Run(crate::cmd::run::RunArgs),
+    Run(run::RunArgs),
 
     /// Trigger and inspect CNB AI NPC agents
-    Npc(crate::cmd::npc::NpcArgs),
+    Npc(npc::NpcArgs),
 
     /// Chat with repository AI and audit pipeline AI token usage
-    Ai(crate::cmd::ai::AiArgs),
+    Ai(ai::AiArgs),
 
     /// Start the native stdio Model Context Protocol (MCP) server
-    Mcp(crate::cmd::mcp::McpArgs),
+    Mcp(mcp::McpArgs),
 
     /// Manage organizations
-    Org(crate::cmd::org::OrgArgs),
+    Org(org::OrgArgs),
 
     /// Show information about the current user
-    User(crate::cmd::user::UserArgs),
+    User(user::UserArgs),
 
     /// Search for repositories and organizations
-    Search(crate::cmd::search::SearchArgs),
+    Search(search::SearchArgs),
 
     /// View a repository or resource in the browser
-    Browse(crate::cmd::browse::BrowseArgs),
+    Browse(browse::BrowseArgs),
 
     /// Make an authenticated API request
-    Api(crate::cmd::api::ApiArgs),
+    Api(api::ApiArgs),
 
     /// Current configuration values
-    Config(crate::cmd::config_cmd::ConfigArgs),
+    Config(config_cmd::ConfigArgs),
 
     /// Generate shell completion scripts
-    Completion(crate::cmd::completion::CompletionArgs),
+    Completion(completion::CompletionArgs),
 
     /// Helper used by git to provide credentials
     #[command(name = "git-credential", hide = true)]
-    GitCredential(crate::cmd::git_credential::GitCredentialArgs),
+    GitCredential(git_credential::GitCredentialArgs),
 }
 
-/// Register every subcommand so `--help` and completions stay in sync.
-pub fn build() -> clap::Command {
+/// Build the root Clap command so `--help` and completions stay in sync.
+pub fn build() -> Command {
     Cli::command()
 }
 

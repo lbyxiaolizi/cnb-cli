@@ -2,8 +2,8 @@
 //!
 //! Submodules:
 //! * [`model`] — CNB Workspace & Build OpenAPI request/response models
-//! * [`lifecycle`] — `list`, `view`, `create` (`up`/`start`), `stop`, `rebuild`, `delete`, `logs`
-//! * [`image`] — 4-layer container image reuse (`image list|build`, `profile`, repo auto-inheritance)
+//! * [`lifecycle`] — `list`, `view`, `create` (`up`/`start`), `stop`, `rebuild`, `delete`, `logs`, `profile`
+//! * [`image`] — container image discovery, shorthand resolution, auto-inheritance, and cloud pre-builds
 //! * [`connect`] — `ssh`, `exec`, `cp`, `sync`, `open`, `code`, `ports`
 
 pub mod connect;
@@ -16,6 +16,11 @@ use clap::{Args, Subcommand};
 use crate::context::Context;
 use crate::error::Result;
 
+/// Trim an optional string and treat blank values as `None`.
+pub(super) fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
 #[derive(Debug, Args)]
 pub struct WorkspaceArgs {
     #[command(subcommand)]
@@ -23,9 +28,7 @@ pub struct WorkspaceArgs {
 }
 
 impl WorkspaceArgs {
-    /// True for purely local commands (`cnb ws profile ...` and `--dry-run` config previews)
-    /// that can run without stored API credentials.
-    #[allow(dead_code)]
+    /// Returns true for purely local commands (`profile` and `--dry-run` previews) that need no API credentials.
     pub fn needs_no_auth(&self) -> bool {
         match &self.command {
             WorkspaceCommand::Profile(_) => true,
@@ -93,7 +96,7 @@ pub enum WorkspaceCommand {
     Image(image::ImageArgs),
 
     /// Manage reusable workspace compute & image profiles in `~/.cnb/config.yml`
-    Profile(image::ProfileArgs),
+    Profile(lifecycle::ProfileArgs),
 }
 
 /// Dispatch `cnb workspace <subcommand>`.
@@ -114,14 +117,15 @@ pub async fn run(args: &WorkspaceArgs, ctx: &Context) -> Result<()> {
         WorkspaceCommand::Code(a) => connect::run_code(a, ctx).await,
         WorkspaceCommand::Ports(a) => connect::run_ports(a, ctx).await,
         WorkspaceCommand::Image(a) => image::run_image(a, ctx).await,
-        WorkspaceCommand::Profile(a) => image::run_profile(a, ctx).await,
+        WorkspaceCommand::Profile(a) => lifecycle::run_profile(a, ctx).await,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use clap::{CommandFactory, Parser};
+
+    use super::*;
 
     #[derive(Debug, Parser)]
     struct TestRootCli {

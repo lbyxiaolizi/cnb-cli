@@ -2,8 +2,7 @@
 name = "cnb-cli"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
-authors = ["cnb-cli contributors"]
+authors = ["lbyxiaolizi"]
 description = "A gh-style command line interface for CNB (cnb.cool)"
 license = "MIT"
 repository = "https://cnb.cool/lbyxiaolizi/cnb-cli"
@@ -16,26 +15,38 @@ name = "cnb"
 path = "src/main.rs"
 
 [dependencies]
-base64 = "0.22"
-clap = { version = "4", features = ["derive", "env"] }
-clap_complete = "4"
+base64 = { version = "0.23", default-features = false, features = ["std"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+clap_complete = "4.6"
 colored = "3"
-comfy-table = "7"
-dirs = "6"
+comfy-table = "8"
+dirs = "7"
 indicatif = "0.18"
 jaq-core = "3"
 jaq-json = { version = "2", features = ["serde"] }
 jaq-std = "3"
-reqwest = { version = "0.12", default-features = false, features = [
+jiff = { version = "1", default-features = false, features = ["std", "perf-inline"] }
+memchr = "2"
+open = "5"
+percent-encoding = "2.3"
+reqwest = { version = "0.13", default-features = false, features = [
     "json",
-    "rustls-tls",
+    "rustls",
     "charset",
     "http2",
     "gzip",
+    "form",
+    "query",
 ] }
+rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
+serde-saphyr = { version = "3", default-features = false, features = [
+    "serialize",
+    "deserialize",
+] }
 serde_json = "1"
-serde_yaml = "0.9"
+shlex = "2"
+thiserror = "2"
 tokio = { version = "1", features = [
     "macros",
     "rt-multi-thread",
@@ -49,9 +60,15 @@ tokio = { version = "1", features = [
 ] }
 url = "2"
 
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 opt-level = "z"
-lto = true
+lto = "fat"
 codegen-units = 1
 panic = "abort"
-strip = true
+strip = "symbols"

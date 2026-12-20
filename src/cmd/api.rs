@@ -1,19 +1,19 @@
-//! `cnb api` — make an authenticated request to any CNB endpoint.
-//!
-//! The escape hatch for endpoints this CLI does not wrap yet:
-//!
-//! ```text
-//! cnb api user
-//! cnb api repos/cnb/cnb-cli/-/pulls --paginate
-//! cnb api -X POST repos/cnb/cnb-cli/-/issues -F title=Bug
-//! ```
+//! Authenticated raw requests to any CNB API endpoint: `cnb api`.
 
 use std::collections::BTreeMap;
+use std::fmt::Display;
+use std::time::Duration;
 
 use clap::{Args, ValueEnum};
+use reqwest::header::HeaderMap;
+use reqwest::{StatusCode, Version};
+use serde_json::{Map, Value};
 
+use crate::api::client;
+use crate::cmd::util;
 use crate::context::Context;
 use crate::error::{Error, Result};
+use crate::output::{self, Template};
 
 #[derive(Debug, Args)]
 pub struct ApiArgs {
@@ -74,8 +74,6 @@ pub struct ApiArgs {
     pub silent: bool,
 }
 
-/// HTTP method. Both `GET` and `get` are accepted: every other CLI spells the
-/// method uppercase, so rejecting that would be a papercut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum HttpMethod {
     #[value(name = "GET", alias = "get")]
@@ -95,34 +93,32 @@ pub enum HttpMethod {
 impl HttpMethod {
     pub fn as_str(self) -> &'static str {
         match self {
-            HttpMethod::Get => "GET",
-            HttpMethod::Post => "POST",
-            HttpMethod::Put => "PUT",
-            HttpMethod::Patch => "PATCH",
-            HttpMethod::Delete => "DELETE",
-            HttpMethod::Head => "HEAD",
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+            Self::Head => "HEAD",
         }
     }
 }
 
-/// Normalise a user-supplied endpoint into an API path.
-///
-/// Accepts `user`, `/user`, a full `https://api.cnb.cool/user` URL, and
-/// (for convenience) a bare `cnb.cool/owner/repo` URL.
+/// Normalize a user-supplied endpoint path or URL into an API path starting with `/`.
 pub fn normalize_endpoint(input: &str) -> String {
     let s = input.trim();
     let s = s
         .trim_start_matches("https://")
         .trim_start_matches("http://");
-    // Drop a leading host so `api.cnb.cool/user` and `cnb.cool/user` both work.
+    // Drop a leading host so `api.cnb.cool/user` and `cnb.cool/user` both work
     let s = match s.split_once('/') {
         Some((host, rest)) if host.contains('.') && !rest.is_empty() => rest,
         _ => s,
     };
+
     format!("/{}", s.trim_start_matches('/'))
 }
 
-/// Turn `key=value` strings into an ordered map.
+/// Parse `KEY<separator>VALUE` items into an ordered map.
 pub fn parse_key_values(items: &[String], separator: char) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     for item in items {
@@ -137,31 +133,27 @@ pub fn parse_key_values(items: &[String], separator: char) -> Result<BTreeMap<St
         }
         out.insert(key.to_string(), value.to_string());
     }
+
     Ok(out)
 }
 
-/// Build a JSON body from `--field` (typed) and `--raw-field` (raw) pairs.
-///
-/// Typed values are decoded as JSON when possible and kept as strings
-/// otherwise, matching `gh api`.
-pub fn build_body(fields: &[String], raw_fields: &[String]) -> Result<Option<serde_json::Value>> {
+/// Build a JSON object from typed (`--field`) and raw string (`--raw-field`) entries.
+pub fn build_body(fields: &[String], raw_fields: &[String]) -> Result<Option<Value>> {
     let typed = parse_key_values(fields, '=')?;
     let raw = parse_key_values(raw_fields, '=')?;
     if typed.is_empty() && raw.is_empty() {
         return Ok(None);
     }
-    let mut map = serde_json::Map::new();
+    let mut map = Map::new();
     for (key, value) in raw {
-        map.insert(key, serde_json::Value::String(value));
+        map.insert(key, Value::String(value));
     }
     for (key, value) in typed {
-        let parsed = match serde_json::from_str::<serde_json::Value>(&value) {
-            Ok(v) => v,
-            Err(_) => serde_json::Value::String(value),
-        };
+        let parsed = serde_json::from_str::<Value>(&value).unwrap_or(Value::String(value));
         map.insert(key, parsed);
     }
-    Ok(Some(serde_json::Value::Object(map)))
+
+    Ok(Some(Value::Object(map)))
 }
 
 pub async fn run(args: &ApiArgs, ctx: &Context) -> Result<()> {
@@ -180,41 +172,41 @@ pub async fn run(args: &ApiArgs, ctx: &Context) -> Result<()> {
             let page_value =
                 request(&path, args, ctx, &paged_query, &headers, body.as_ref()).await?;
             let items = match page_value {
-                serde_json::Value::Array(items) => items,
+                Value::Array(items) => items,
                 other => vec![other],
             };
             let count = items.len();
             all.extend(items);
-            if let Some(limit) = args.limit {
-                if all.len() >= limit {
-                    all.truncate(limit);
-                    break;
-                }
+            if let Some(limit) = args.limit
+                && all.len() >= limit
+            {
+                all.truncate(limit);
+                break;
             }
             if count < 100 {
                 break;
             }
             page += 1;
             if args.sleep > 0 {
-                tokio::time::sleep(std::time::Duration::from_secs(args.sleep)).await;
+                tokio::time::sleep(Duration::from_secs(args.sleep)).await;
             }
         }
-        return print_value(ctx, args, &serde_json::Value::Array(all));
+
+        return print_value(ctx, args, &Value::Array(all));
     }
 
     let value = request(&path, args, ctx, &query, &headers, body.as_ref()).await?;
     print_value(ctx, args, &value)
 }
 
-/// Issue one request and decode whatever comes back as JSON.
 async fn request(
     path: &str,
     args: &ApiArgs,
     ctx: &Context,
     query: &[(String, String)],
     headers: &BTreeMap<String, String>,
-    body: Option<&serde_json::Value>,
-) -> Result<serde_json::Value> {
+    body: Option<&Value>,
+) -> Result<Value> {
     let method = args.method.as_str();
     let url = ctx.client.url(path);
     let mut req = ctx
@@ -238,36 +230,26 @@ async fn request(
     let text = response.text().await.map_err(map_request_error)?;
 
     if !status.is_success() {
-        return Err(crate::api::client::error_from_body(
-            status.as_u16(),
-            &text,
-            Some(url),
-        ));
+        return Err(client::error_from_body(status.as_u16(), &text, Some(url)));
     }
     if args.silent || text.trim().is_empty() {
-        return Ok(serde_json::Value::Null);
+        return Ok(Value::Null);
     }
+
     serde_json::from_str(&text).map_err(|e| Error::Decode {
         what: format!("response from {path}"),
-        message: format!(
-            "{e} (not JSON: {})",
-            crate::api::client::truncate(&text, 120)
-        ),
+        message: format!("{e} (not JSON: {})", util::truncate(&text, 120)),
     })
 }
 
-/// Format HTTP status line and response headers for `-i / --include`.
-pub fn format_include_headers(
-    version: reqwest::Version,
-    status: reqwest::StatusCode,
-    headers: &reqwest::header::HeaderMap,
-) -> String {
+/// Format an HTTP status line and response headers for `-i / --include`.
+pub fn format_include_headers(version: Version, status: StatusCode, headers: &HeaderMap) -> String {
     let proto = match version {
-        reqwest::Version::HTTP_09 => "HTTP/0.9",
-        reqwest::Version::HTTP_10 => "HTTP/1.0",
-        reqwest::Version::HTTP_11 => "HTTP/1.1",
-        reqwest::Version::HTTP_2 => "HTTP/2.0",
-        reqwest::Version::HTTP_3 => "HTTP/3.0",
+        Version::HTTP_09 => "HTTP/0.9",
+        Version::HTTP_10 => "HTTP/1.0",
+        Version::HTTP_11 => "HTTP/1.1",
+        Version::HTTP_2 => "HTTP/2.0",
+        Version::HTTP_3 => "HTTP/3.0",
         _ => "HTTP/1.1",
     };
     let mut out = format!("{proto} {status}\n");
@@ -278,46 +260,51 @@ pub fn format_include_headers(
         out.push('\n');
     }
     out.push('\n');
+
     out
 }
 
-fn map_request_error(e: impl std::fmt::Display) -> Error {
+fn map_request_error(e: impl Display) -> Error {
     Error::Network {
         message: "request failed".into(),
-        source: e.to_string(),
+        detail: e.to_string(),
     }
 }
 
-fn print_value(ctx: &Context, args: &ApiArgs, value: &serde_json::Value) -> Result<()> {
+fn print_value(ctx: &Context, args: &ApiArgs, value: &Value) -> Result<()> {
     if args.silent {
         return Ok(());
     }
-    let fields = args.json.clone().unwrap_or_default();
+    let fields = args.json.as_deref().unwrap_or_default();
     let projected = if fields.is_empty() {
         value.clone()
     } else {
-        crate::output::project_fields(value, &fields)?
+        output::project_fields(value, fields)?
     };
     if let Some(template) = &args.template {
-        let rendered = crate::output::Template::new(template)
+        let rendered = Template::new(template)
             .with_color(ctx.out.color())
             .render(&projected)?;
         println!("{rendered}");
         return Ok(());
     }
     if let Some(expr) = args.jq.as_deref().or_else(|| ctx.out.jq()) {
-        let filtered = crate::output::eval_jq(expr, &projected)?;
+        let filtered = output::eval_jq(expr, &projected)?;
         if !filtered.is_empty() {
             println!("{filtered}");
         }
         return Ok(());
     }
     println!("{}", serde_json::to_string_pretty(&projected)?);
+
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
+    use reqwest::header::{CONTENT_TYPE, HeaderValue};
+
     use super::*;
 
     #[test]
@@ -333,27 +320,23 @@ mod tests {
     }
 
     #[test]
-    fn key_value_parsing_requires_the_separator() {
+    fn key_value_parsing_rules() {
         let got = parse_key_values(&["a=b".into(), "c=d".into()], '=').unwrap();
         assert_eq!(got["a"], "b");
         assert_eq!(got["c"], "d");
         assert!(parse_key_values(&["nope".into()], '=').is_err());
+
+        let header = parse_key_values(&["Accept: application/json".into()], ':').unwrap();
+        assert_eq!(header["Accept"], " application/json");
+
+        let query = parse_key_values(&["url=https://x.dev/a=b".into()], '=').unwrap();
+        assert_eq!(query["url"], "https://x.dev/a=b");
     }
 
     #[test]
-    fn headers_split_on_colon() {
-        let got = parse_key_values(&["Accept: application/json".into()], ':').unwrap();
-        assert_eq!(got["Accept"], " application/json");
-    }
+    fn build_body_handles_typed_raw_and_empty_inputs() {
+        assert!(build_body(&[], &[]).unwrap().is_none());
 
-    #[test]
-    fn query_values_may_contain_the_separator() {
-        let got = parse_key_values(&["url=https://x.dev/a=b".into()], '=').unwrap();
-        assert_eq!(got["url"], "https://x.dev/a=b");
-    }
-
-    #[test]
-    fn typed_fields_become_json_values() {
         let body = build_body(
             &["n=1".into(), "b=true".into(), "s=hi".into()],
             &["raw=1".into()],
@@ -363,13 +346,7 @@ mod tests {
         assert_eq!(body["n"], serde_json::json!(1));
         assert_eq!(body["b"], serde_json::json!(true));
         assert_eq!(body["s"], serde_json::json!("hi"));
-        // raw fields stay strings
         assert_eq!(body["raw"], serde_json::json!("1"));
-    }
-
-    #[test]
-    fn no_fields_means_no_body() {
-        assert!(build_body(&[], &[]).unwrap().is_none());
     }
 
     #[test]
@@ -380,17 +357,10 @@ mod tests {
 
     #[test]
     fn include_headers_format_http_status_and_blank_line() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            reqwest::header::CONTENT_TYPE,
-            reqwest::header::HeaderValue::from_static("application/json"),
-        );
-        headers.insert(
-            "x-cnb-trace",
-            reqwest::header::HeaderValue::from_static("abc-123"),
-        );
-        let rendered =
-            format_include_headers(reqwest::Version::HTTP_11, reqwest::StatusCode::OK, &headers);
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        headers.insert("x-cnb-trace", HeaderValue::from_static("abc-123"));
+        let rendered = format_include_headers(Version::HTTP_11, StatusCode::OK, &headers);
         assert_eq!(
             rendered,
             "HTTP/1.1 200 OK\ncontent-type: application/json\nx-cnb-trace: abc-123\n\n"
@@ -399,8 +369,6 @@ mod tests {
 
     #[test]
     fn api_args_support_long_jq_without_colliding_with_short_query() {
-        use clap::Parser;
-
         #[derive(Debug, Parser)]
         struct Wrapper {
             #[command(flatten)]

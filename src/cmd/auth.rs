@@ -1,16 +1,19 @@
-//! `cnb auth` — login, logout, status, refresh, token.
+//! Authentication commands: login, logout, status, refresh, token.
 
-use std::io::IsTerminal;
+use std::io::{self, IsTerminal, Read};
 
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 
+use crate::api::client::Client;
+use crate::api::model::Account;
 use crate::auth::{self, Auth, TokenSource};
+use crate::cmd::util;
 use crate::config::{self, Config, Credential, DEFAULT_CLIENT_ID};
 use crate::error::{Error, Result};
 use crate::output::Output;
+use crate::time;
 
-/// Minimum scopes recommended for full CNB Cloud-Native Dev (Workspace) management.
 const WORKSPACE_SCOPES: &[&str] = &["account-engage", "repo-cnb-trigger", "repo-cnb-detail"];
 
 #[derive(Debug, Args)]
@@ -112,7 +115,6 @@ pub struct TokenArgs {
     pub secure_storage: bool,
 }
 
-/// Response shape returned by `GET /user/token/introspect`.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct TokenIntrospect {
@@ -144,6 +146,7 @@ impl TokenIntrospect {
                 return Some(joined);
             }
         }
+
         None
     }
 }
@@ -168,7 +171,6 @@ struct AuthStatusView {
     verified_online: bool,
 }
 
-/// Run `cnb auth …`. Bare `cnb auth` behaves like `cnb auth status`.
 pub async fn run(args: &AuthArgs, cfg: &Config, out: &Output, debug: bool) -> Result<()> {
     let default = AuthCommand::Status(StatusArgs {
         hostname: None,
@@ -185,12 +187,8 @@ pub async fn run(args: &AuthArgs, cfg: &Config, out: &Output, debug: bool) -> Re
     }
 }
 
-/// Resolve the host for an auth subcommand, or the configured default.
-fn host_for(cfg: &Config, flag: Option<&String>) -> Config {
-    match flag
-        .map(|s| config::normalize_host(s))
-        .filter(|s| !s.is_empty())
-    {
+fn host_for(cfg: &Config, flag: Option<&str>) -> Config {
+    match flag.map(config::normalize_host).filter(|s| !s.is_empty()) {
         Some(h) => {
             let mut c = cfg.clone();
             c.host = h;
@@ -207,20 +205,21 @@ fn should_open_browser(web: bool, no_browser: bool, is_tty: bool) -> bool {
     if web {
         return true;
     }
+
     is_tty
 }
 
 async fn login(args: &LoginArgs, cfg: &Config, out: &Output, debug: bool) -> Result<()> {
-    let cfg = host_for(cfg, args.hostname.as_ref());
+    let cfg = host_for(cfg, args.hostname.as_deref());
 
     if args.with_token {
         let mut token = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut token).map_err(|e| {
-            Error::Io {
+        io::stdin()
+            .read_to_string(&mut token)
+            .map_err(|source| Error::Io {
                 message: "could not read token from stdin".into(),
-                source: e,
-            }
-        })?;
+                source,
+            })?;
         let token = token.trim().to_string();
         if token.is_empty() {
             return Err(Error::Usage {
@@ -239,22 +238,21 @@ async fn login(args: &LoginArgs, cfg: &Config, out: &Output, debug: bool) -> Res
             login: None,
         };
         config::save_credential(&cfg.host, &cred)?;
+
         return verify_and_report(&cfg, out, debug).await;
     }
 
     let open_browser = should_open_browser(
         args.web,
         args.no_browser,
-        std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+        io::stdin().is_terminal() && io::stderr().is_terminal(),
     );
-    let client_id = args.client_id.clone();
-    let scopes = args.scopes.clone();
 
     out.note(format!("Logging in to {}", cfg.host));
     let _cred = auth::login_device_flow(
         &cfg,
-        &client_id,
-        scopes.as_deref(),
+        &args.client_id,
+        args.scopes.as_deref(),
         open_browser,
         debug,
         |device| {
@@ -269,7 +267,7 @@ async fn login(args: &LoginArgs, cfg: &Config, out: &Output, debug: bool) -> Res
             if open_browser {
                 eprintln!("  (opening browser automatically; pass --no-browser to suppress)");
             }
-            eprintln!("  Waiting for authorization…");
+            eprintln!("  Waiting for authorization...");
         },
     )
     .await?;
@@ -278,13 +276,11 @@ async fn login(args: &LoginArgs, cfg: &Config, out: &Output, debug: bool) -> Res
     verify_and_report(&cfg, out, debug).await
 }
 
-/// Confirm the credential works and show who we are authenticated as.
 async fn verify_and_report(cfg: &Config, out: &Output, debug: bool) -> Result<()> {
     let auth = Auth::new(cfg.clone(), debug);
     let resolved = auth.resolve()?;
-    let client =
-        crate::api::client::Client::new(cfg.api_endpoint(), Some(resolved.token.clone()), debug)?;
-    match client.get::<crate::api::model::Account>("/user", &[]).await {
+    let client = Client::new(cfg.api_endpoint(), Some(resolved.token), debug)?;
+    match client.get::<Account>("/user", &[]).await {
         Ok(account) => {
             out.line(format!("Logged in to {} as {}", cfg.host, account.login()));
             if let Some(mut cred) = config::load_credential(&cfg.host)? {
@@ -309,82 +305,74 @@ async fn logout(args: &LogoutArgs, cfg: &Config, out: &Output, debug: bool) -> R
         }
         return Ok(());
     }
-    let cfg = host_for(cfg, args.hostname.as_ref());
+    let cfg = host_for(cfg, args.hostname.as_deref());
     let auth = Auth::new(cfg.clone(), debug);
-    let removed = auth.logout().await?;
-    if removed {
+    if auth.logout().await? {
         out.line(format!("Logged out of {}", cfg.host));
     } else {
         out.note(format!("Not logged in to {}", cfg.host));
     }
+
     Ok(())
 }
 
 async fn status(args: &StatusArgs, cfg: &Config, out: &Output, debug: bool) -> Result<()> {
-    let cfg = host_for(cfg, args.hostname.as_ref());
+    let cfg = host_for(cfg, args.hostname.as_deref());
     let auth = Auth::new(cfg.clone(), debug);
 
-    let resolved = match auth.resolve_fresh().await.or_else(|_| auth.resolve()) {
-        Ok(r) => r,
-        Err(_) => {
-            out.line(format!("You are not logged in to {}", cfg.host));
-            out.line(format!(
-                "Run `cnb auth login --hostname {}` to authenticate.",
-                cfg.host
-            ));
-            return Err(Error::Auth {
-                message: format!("not logged in to {}", cfg.host),
-            });
-        }
+    let Ok(resolved) = auth.resolve_fresh().await.or_else(|_| auth.resolve()) else {
+        out.line(format!("You are not logged in to {}", cfg.host));
+        out.line(format!(
+            "Run `cnb auth login --hostname {}` to authenticate.",
+            cfg.host
+        ));
+        return Err(Error::Auth {
+            message: format!("not logged in to {}", cfg.host),
+        });
     };
 
     let source = resolved.source;
     let mut cred = resolved.credential.clone();
-    let mut login_name = who(&cred);
+    let mut login_name = who(cred.as_ref()).to_string();
     let mut scopes = cred
         .as_ref()
         .and_then(|c| c.scope.clone())
         .filter(|s| !s.trim().is_empty());
     let mut verified_online = false;
 
-    if !args.offline {
-        if let Ok(client) =
-            crate::api::client::Client::new(cfg.api_endpoint(), Some(resolved.token.clone()), debug)
-        {
-            if let Ok(account) = client.get::<crate::api::model::Account>("/user", &[]).await {
-                let fetched = account.login().to_string();
-                if fetched != "-" && !fetched.is_empty() {
-                    login_name = fetched.clone();
-                    verified_online = true;
-                    if let Some(c) = cred.as_mut() {
-                        if c.login.as_deref() != Some(fetched.as_str()) {
-                            c.login = Some(fetched);
-                            let _ = config::save_credential(&cfg.host, c);
-                        }
-                    }
+    if !args.offline
+        && let Ok(client) = Client::new(cfg.api_endpoint(), Some(resolved.token.clone()), debug)
+    {
+        if let Ok(account) = client.get::<Account>("/user", &[]).await {
+            let fetched = account.login().to_string();
+            if fetched != "-" && !fetched.is_empty() {
+                login_name = fetched.clone();
+                verified_online = true;
+                if let Some(c) = cred.as_mut()
+                    && c.login.as_deref() != Some(fetched.as_str())
+                {
+                    c.login = Some(fetched);
+                    let _ = config::save_credential(&cfg.host, c);
                 }
             }
-            if let Ok(intro) = client
-                .get::<TokenIntrospect>("/user/token/introspect", &[])
-                .await
+        }
+        if let Ok(intro) = client
+            .get::<TokenIntrospect>("/user/token/introspect", &[])
+            .await
+        {
+            verified_online = true;
+            if let Some(s) = intro.scope_text() {
+                scopes = Some(s);
+            }
+            if login_name == "(unknown)"
+                && let Some(u) = intro.username.filter(|u| !u.is_empty())
             {
-                verified_online = true;
-                if let Some(s) = intro.scope_text() {
-                    scopes = Some(s);
-                }
-                if login_name == "(unknown)" {
-                    if let Some(u) = intro.username.filter(|u| !u.is_empty()) {
-                        login_name = u;
-                    }
-                }
+                login_name = u;
             }
         }
     }
 
-    let missing_workspace_scopes = match scopes.as_deref() {
-        Some(s) => missing_ws_scopes(s),
-        None => Vec::new(),
-    };
+    let missing_workspace_scopes = scopes.as_deref().map_or_else(Vec::new, missing_ws_scopes);
 
     let token_path = config::token_path(&cfg.host)?;
     let view = AuthStatusView {
@@ -401,8 +389,8 @@ async fn status(args: &StatusArgs, cfg: &Config, out: &Output, debug: bool) -> R
         verified_online,
     };
 
-    let fields = args.json.clone().unwrap_or_default();
-    crate::cmd::util::emit(out, &view, &fields, None, || {
+    let fields = args.json.as_deref().unwrap_or_default();
+    util::emit(out, &view, fields, None, || {
         out.line(&cfg.host);
         out.line(format!("  Logged in as: {login_name}"));
         out.line(format!("  API endpoint: {}", cfg.api_endpoint()));
@@ -431,11 +419,11 @@ async fn status(args: &StatusArgs, cfg: &Config, out: &Output, debug: bool) -> R
 fn format_expiry_line(expires_at: Option<i64>) -> String {
     match expires_at {
         Some(ts) => {
-            let remaining = ts - config::now_secs();
+            let remaining = ts - time::now_secs();
             if remaining > 0 {
                 format!(
                     "Expires in: {}",
-                    crate::time::humanize_duration(remaining).trim_end_matches(" ago")
+                    time::humanize_duration(remaining).trim_end_matches(" ago")
                 )
             } else {
                 "Token has expired; run `cnb auth refresh`".to_string()
@@ -450,6 +438,7 @@ fn missing_ws_scopes(scope_str: &str) -> Vec<String> {
     if lower.contains("all") || lower == "*" {
         return Vec::new();
     }
+
     WORKSPACE_SCOPES
         .iter()
         .filter(|&&req| !lower.contains(req))
@@ -457,16 +446,14 @@ fn missing_ws_scopes(scope_str: &str) -> Vec<String> {
         .collect()
 }
 
-/// Account name from a stored credential, falling back to a placeholder.
-fn who(cred: &Option<Credential>) -> String {
-    cred.as_ref()
-        .and_then(|c| c.login.clone())
+fn who(cred: Option<&Credential>) -> &str {
+    cred.and_then(|c| c.login.as_deref())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "(unknown)".to_string())
+        .unwrap_or("(unknown)")
 }
 
 async fn refresh(args: &RefreshArgs, cfg: &Config, out: &Output, debug: bool) -> Result<()> {
-    let cfg = host_for(cfg, args.hostname.as_ref());
+    let cfg = host_for(cfg, args.hostname.as_deref());
     let auth = Auth::new(cfg.clone(), debug);
     let cred = config::load_credential(&cfg.host)?.ok_or_else(|| Error::Auth {
         message: format!("not logged in to {}", cfg.host),
@@ -479,17 +466,18 @@ async fn refresh(args: &RefreshArgs, cfg: &Config, out: &Output, debug: bool) ->
     let next = auth.refresh(&cred).await?;
     out.line(format!("Refreshed the token for {}", cfg.host));
     if let Some(ts) = next.expires_at {
-        let remaining = (ts - config::now_secs()).max(0);
+        let remaining = (ts - time::now_secs()).max(0);
         out.line(format!(
             "  New expiry: in {}",
-            crate::time::humanize_duration(remaining).trim_end_matches(" ago")
+            time::humanize_duration(remaining).trim_end_matches(" ago")
         ));
     }
+
     Ok(())
 }
 
 async fn token(args: &TokenArgs, cfg: &Config, out: &Output, debug: bool) -> Result<()> {
-    let cfg = host_for(cfg, args.hostname.as_ref());
+    let cfg = host_for(cfg, args.hostname.as_deref());
     let auth = Auth::new(cfg.clone(), debug);
     match auth.resolve_fresh().await {
         Ok(resolved) => {
@@ -506,25 +494,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hostname_flag_overrides_config() {
+    fn hostname_flag_overrides_config_unless_blank() {
         let cfg = Config {
             host: "cnb.cool".into(),
             ..Config::default()
         };
-        let got = host_for(&cfg, Some(&"https://api.example.com/".to_string()));
-        assert_eq!(got.host, "example.com");
-    }
-
-    #[test]
-    fn blank_hostname_flag_keeps_config() {
-        let cfg = Config {
-            host: "cnb.cool".into(),
-            ..Config::default()
-        };
-        let got = host_for(&cfg, Some(&"  ".to_string()));
-        assert_eq!(got.host, "cnb.cool");
-        let got = host_for(&cfg, None);
-        assert_eq!(got.host, "cnb.cool");
+        assert_eq!(
+            host_for(&cfg, Some("https://api.example.com/")).host,
+            "example.com"
+        );
+        assert_eq!(host_for(&cfg, Some("  ")).host, "cnb.cool");
+        assert_eq!(host_for(&cfg, None).host, "cnb.cool");
     }
 
     #[test]
@@ -548,7 +528,7 @@ mod tests {
 
     #[test]
     fn who_falls_back_to_unknown() {
-        assert_eq!(who(&None), "(unknown)");
+        assert_eq!(who(None), "(unknown)");
         let cred = Credential {
             access_token: "t".into(),
             refresh_token: None,
@@ -560,6 +540,6 @@ mod tests {
             login_host: None,
             login: Some("alice".into()),
         };
-        assert_eq!(who(&Some(cred)), "alice");
+        assert_eq!(who(Some(&cred)), "alice");
     }
 }

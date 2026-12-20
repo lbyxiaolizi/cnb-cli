@@ -1,24 +1,22 @@
 //! Lightweight interactive terminal prompts.
 //!
-//! When connected to an interactive terminal (`stdin` and `stderr` are TTYs),
-//! commands can let the user pick from a list (e.g. choosing a running
-//! workspace or merge request) rather than failing on an omitted argument.
-//! In pipelines and scripts (non-TTY), prompts never block and return a clear
-//! `Error::Usage`.
+//! When both `stdin` and `stderr` are TTYs, commands can let the user pick
+//! from a list rather than failing on an omitted argument. In pipelines and
+//! scripts (non-TTY), prompts never block and return `Error::Usage`.
 
-use std::io::{IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 
 use crate::error::{Error, Result};
 
 /// True when both stdin and stderr are attached to an interactive terminal.
 pub fn is_interactive() -> bool {
-    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+    io::stdin().is_terminal() && io::stderr().is_terminal()
 }
 
 /// Ask the user to select one item from `items`, returning its 0-based index.
 ///
-/// Accepts either a 1-based number (`1`..=`N`), empty input (selects `1`), or
-/// a case-insensitive substring that uniquely matches one item.
+/// Accepts a 1-based number (`1..=N`), empty input (selects `1`), or a
+/// case-insensitive substring that uniquely matches one item.
 pub fn select_one(title: &str, items: &[String]) -> Result<usize> {
     if items.is_empty() {
         return Err(Error::Usage {
@@ -42,19 +40,19 @@ pub fn select_one(title: &str, items: &[String]) -> Result<usize> {
         eprintln!("  [{}] {label}", idx + 1);
     }
     eprint!("Select [1-{}] (default 1, or type filter): ", items.len());
-    std::io::stderr().flush().ok();
+    io::stderr().flush().ok();
 
     let mut line = String::new();
-    std::io::stdin()
+    io::stdin()
         .read_line(&mut line)
-        .map_err(|e| Error::Io {
+        .map_err(|source| Error::Io {
             message: "could not read selection from terminal".into(),
-            source: e,
+            source,
         })?;
     resolve_selection(&line, items)
 }
 
-/// Pure selection parser, separated for unit testing.
+/// Resolve a selection string against `items`.
 pub fn resolve_selection(input: &str, items: &[String]) -> Result<usize> {
     let trimmed = input.trim();
     if trimmed.is_empty() {

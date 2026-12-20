@@ -1,22 +1,19 @@
 //! Request and response models for CNB Cloud-Native Workspaces (`Workspace` & `Build` OpenAPI).
 //!
-//! Every response model uses `#[serde(default)]` and tolerates explicit JSON
-//! `null` values on collection fields so server-side additions or empty Go
-//! slices/maps never fail deserialization.
+//! Response models use `#[serde(default)]` and tolerate explicit JSON `null`
+//! on collection fields so empty Go slices/maps never fail deserialization.
 
 use std::collections::BTreeMap;
+use std::result;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// Deserialize explicit JSON `null` as `T::default()` (Go slices/maps often
-/// serialize `nil` as `null` rather than `[]` or `{}`).
-fn de_null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+fn de_null_default<'de, D, T>(deserializer: D) -> result::Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Default + Deserialize<'de>,
 {
-    let opt = Option::<T>::deserialize(deserializer)?;
-    Ok(opt.unwrap_or_default())
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// Pagination metadata nested inside [`WorkspaceListResult`] (`dto.WorkspacePageInfo`).
@@ -52,37 +49,21 @@ pub struct WorkspaceInfo {
 impl WorkspaceInfo {
     /// Primary identifier for stop/delete/detail calls (`sn`, falling back to `pipeline_id`).
     pub fn primary_sn(&self) -> Option<&str> {
-        self.sn
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                self.pipeline_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
+        super::non_empty(self.sn.as_deref())
+            .or_else(|| super::non_empty(self.pipeline_id.as_deref()))
     }
 
-    /// True when the workspace is currently `running`.
     pub fn is_running(&self) -> bool {
         self.status
             .as_deref()
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("running"))
     }
 
-    /// True when the workspace has backed-up uncommitted files, commits, or
-    /// stashes that have NOT yet been restored into a successor workspace.
+    /// Returns true when uncommitted files, commits, or stashes have not yet been restored by a rebuild.
     ///
-    /// Per CNB's file-keeper semantics, `restore_id` is empty until a rebuild
-    /// consumes the backup; deleting a record with un-restored backups risks
-    /// losing its periodic backup archive unless `--force` is passed.
+    /// Per CNB file-keeper semantics, `restore_id` stays empty until a successor workspace consumes the backup.
     pub fn has_unrestored_backup(&self) -> bool {
-        let restored = self
-            .restore_id
-            .as_deref()
-            .is_some_and(|id| !id.trim().is_empty());
-        if restored {
+        if super::non_empty(self.restore_id.as_deref()).is_some() {
             return false;
         }
         self.file_count.unwrap_or(0) > 0
@@ -97,7 +78,7 @@ impl WorkspaceInfo {
 pub struct WorkspaceListResult {
     #[serde(rename = "hasMore", alias = "has_more")]
     pub has_more: Option<bool>,
-    #[serde(default, deserialize_with = "de_null_default")]
+    #[serde(deserialize_with = "de_null_default")]
     pub list: Vec<WorkspaceInfo>,
     #[serde(rename = "pageInfo", alias = "page_info")]
     pub page_info: Option<WorkspacePageInfo>,
@@ -125,8 +106,7 @@ pub struct StartWorkspaceResult {
     pub url: Option<String>,
 }
 
-/// Access endpoints & IDE URI schemes returned by `GET /{repo}/-/workspace/detail/{sn}`
-/// (`dto.WorkspaceDetailResult`).
+/// Access endpoints and IDE URI schemes from `GET /{repo}/-/workspace/detail/{sn}` (`dto.WorkspaceDetailResult`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct WorkspaceDetailResult {
@@ -135,7 +115,7 @@ pub struct WorkspaceDetailResult {
     pub codebuddycn: Option<String>,
     pub codebuddyweb: Option<String>,
     pub cursor: Option<String>,
-    #[serde(default, deserialize_with = "de_null_default")]
+    #[serde(deserialize_with = "de_null_default")]
     pub jetbrains: BTreeMap<String, String>,
     #[serde(rename = "jumpUrl", alias = "jump_url")]
     pub jump_url: Option<String>,
@@ -157,8 +137,7 @@ pub struct WorkspaceDetailResult {
 }
 
 impl WorkspaceDetailResult {
-    /// True once the workspace container has published at least one usable
-    /// SSH, WebIDE, or desktop IDE connection endpoint.
+    /// Returns true once at least one SSH, WebIDE, or desktop IDE endpoint is published.
     pub fn is_ready(&self) -> bool {
         [
             self.ssh.as_deref(),
@@ -179,18 +158,14 @@ impl WorkspaceDetailResult {
             self.qoder.as_deref(),
         ]
         .into_iter()
-        .flatten()
-        .any(|s| !s.trim().is_empty())
+        .any(|opt| super::non_empty(opt).is_some())
             || !self.jetbrains.is_empty()
     }
 
-    /// True when an SSH command or `remoteSsh` host string is available.
+    /// Returns true when an SSH command or `remoteSsh` host string is available.
     pub fn has_ssh(&self) -> bool {
-        self.ssh.as_deref().is_some_and(|s| !s.trim().is_empty())
-            || self
-                .remote_ssh
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty())
+        super::non_empty(self.ssh.as_deref()).is_some()
+            || super::non_empty(self.remote_ssh.as_deref()).is_some()
     }
 }
 
@@ -240,9 +215,7 @@ pub struct WorkspaceDeleteResult {
     pub message: Option<String>,
 }
 
-/// Request body for `POST /{repo}/-/build/start` (`dto.StartBuildReq`),
-/// including inline `.cnb.yml` `config` used for dynamic compute/GPU workspaces
-/// and cloud image pre-builds.
+/// Request body for `POST /{repo}/-/build/start` (`dto.StartBuildReq`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct StartBuildReq {

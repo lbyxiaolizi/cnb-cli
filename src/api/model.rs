@@ -1,17 +1,16 @@
 //! Response models for the CNB OpenAPI.
 //!
-//! Fields are typed where the platform contract is stable and marked
-//! `#[serde(default)]` where the API legitimately omits them. Everything
-//! derives `Serialize` so `--json` can emit the full payload, and every type
-//! tolerates unknown/extra fields — CNB adds fields without versioning.
+//! Types derive `Serialize` for `--json` output and tolerate omitted or extra
+//! fields because CNB evolves payloads without versioning.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
-/// Minimal author/user reference embedded in most resources.
+/// Minimal author or user reference embedded in most resources.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct User {
-    pub id: Option<serde_json::Value>,
+    pub id: Option<Value>,
     pub username: Option<String>,
     pub nickname: Option<String>,
     pub avatar: Option<String>,
@@ -21,7 +20,6 @@ pub struct User {
 }
 
 impl User {
-    /// Best available display handle: nickname, else username, else `unknown`.
     pub fn login(&self) -> &str {
         self.username
             .as_deref()
@@ -30,17 +28,17 @@ impl User {
     }
 }
 
-/// A repository as returned by list endpoints.
+/// Repository returned by list and detail endpoints.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Repository {
-    pub id: Option<serde_json::Value>,
+    pub id: Option<Value>,
     pub name: String,
     /// Full slug, e.g. `cnb/cnb-cli`.
     pub path: String,
     pub web_url: Option<String>,
     pub description: Option<String>,
-    #[serde(default, alias = "visibility_level")]
+    #[serde(alias = "visibility_level")]
     pub visibility: Option<String>,
     pub default_branch: Option<String>,
     pub star_count: Option<i64>,
@@ -52,15 +50,14 @@ pub struct Repository {
     pub pushed_at: Option<String>,
     pub language: Option<String>,
     pub license: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_topics")]
+    #[serde(deserialize_with = "deserialize_topics")]
     pub topics: Option<Vec<String>>,
 }
 
-/// Accept `null`, `""` (`None`), comma/whitespace-separated strings (`"a,b"`),
-/// or JSON string arrays (`["a", "b"]`) for `Repository.topics`.
+/// Accept `null`, `""` (`None`), comma/whitespace-separated strings, or string arrays.
 fn deserialize_topics<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
 where
-    D: serde::Deserializer<'de>,
+    D: Deserializer<'de>,
 {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -72,7 +69,7 @@ where
     match Option::<TopicsWire>::deserialize(deserializer)? {
         None => Ok(None),
         Some(TopicsWire::List(list)) => {
-            let cleaned: Vec<String> = list
+            let cleaned = list
                 .into_iter()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
@@ -86,25 +83,20 @@ where
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .collect();
-            if items.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(items))
-            }
+            Ok((!items.is_empty()).then_some(items))
         }
     }
 }
 
 impl Repository {
-    /// `owner/name`, falling back to `path` when the shape is unusual.
     pub fn full_name(&self) -> String {
         if !self.path.is_empty() {
             return self.path.clone();
         }
-        match self.web_url.as_deref().and_then(url_tail) {
-            Some(slug) => slug,
-            None => self.name.clone(),
-        }
+        self.web_url
+            .as_deref()
+            .and_then(url_tail)
+            .unwrap_or_else(|| self.name.clone())
     }
 
     pub fn url(&self) -> String {
@@ -114,7 +106,6 @@ impl Repository {
     }
 }
 
-/// `https://cnb.cool/foo/bar` → `foo/bar`.
 fn url_tail(web_url: &str) -> Option<String> {
     let trimmed = web_url
         .trim_end_matches('/')
@@ -124,17 +115,13 @@ fn url_tail(web_url: &str) -> Option<String> {
     let mut parts = trimmed.split('/').skip(1);
     let owner = parts.next()?;
     let name = parts.next()?;
-    if owner.is_empty() || name.is_empty() {
-        return None;
-    }
-    Some(format!("{owner}/{name}"))
+    (!owner.is_empty() && !name.is_empty()).then(|| format!("{owner}/{name}"))
 }
 
-/// Pull request list entry.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PullRequest {
-    /// PR numbers are strings in this API ("42"), not integers.
+    /// PR numbers are strings in this API (e.g. `"42"`).
     pub number: String,
     pub title: String,
     pub body: Option<String>,
@@ -159,7 +146,6 @@ pub struct PullRequest {
 }
 
 impl PullRequest {
-    /// `open`, `merged`, `closed`, or `draft`.
     pub fn display_state(&self) -> &str {
         if self.is_merged == Some(true) {
             return "merged";
@@ -176,11 +162,11 @@ impl PullRequest {
     }
 
     pub fn head_ref(&self) -> &str {
-        self.head.as_ref().map(|r| r.ref_.as_str()).unwrap_or("?")
+        self.head.as_ref().map_or("?", |r| r.ref_.as_str())
     }
 
     pub fn base_ref(&self) -> &str {
-        self.base.as_ref().map(|r| r.ref_.as_str()).unwrap_or("?")
+        self.base.as_ref().map_or("?", |r| r.ref_.as_str())
     }
 }
 
@@ -193,7 +179,6 @@ pub struct PullRef {
     pub repo: Option<Repository>,
 }
 
-/// Issue list entry.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Issue {
@@ -219,7 +204,7 @@ pub struct Issue {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Label {
-    pub id: Option<serde_json::Value>,
+    pub id: Option<Value>,
     pub name: String,
     pub color: Option<String>,
     pub description: Option<String>,
@@ -228,7 +213,7 @@ pub struct Label {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Comment {
-    pub id: Option<serde_json::Value>,
+    pub id: Option<Value>,
     pub body: Option<String>,
     pub author: Option<User>,
     pub created_at: Option<String>,
@@ -237,21 +222,17 @@ pub struct Comment {
 
 impl Comment {
     pub fn id_string(&self) -> String {
-        match &self.id {
-            Some(serde_json::Value::String(s)) => s.clone(),
-            Some(serde_json::Value::Number(n)) => n.to_string(),
-            _ => String::new(),
-        }
+        value_id_string(self.id.as_ref())
     }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Review {
-    pub id: Option<serde_json::Value>,
+    pub id: Option<Value>,
     pub body: Option<String>,
     pub author: Option<User>,
-    /// `approve`, `comment`, `request_changes`, `pending`.
+    /// `approve`, `comment`, `request_changes`, or `pending`.
     pub state: Option<String>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
@@ -274,7 +255,7 @@ pub struct PullFile {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Release {
-    pub id: Option<serde_json::Value>,
+    pub id: Option<Value>,
     pub name: Option<String>,
     pub tag_name: Option<String>,
     pub body: Option<String>,
@@ -291,11 +272,7 @@ pub struct Release {
 
 impl Release {
     pub fn id_string(&self) -> String {
-        match &self.id {
-            Some(serde_json::Value::String(s)) => s.clone(),
-            Some(serde_json::Value::Number(n)) => n.to_string(),
-            _ => String::new(),
-        }
+        value_id_string(self.id.as_ref())
     }
 
     pub fn display_name(&self) -> &str {
@@ -307,10 +284,18 @@ impl Release {
     }
 }
 
+fn value_id_string(id: Option<&Value>) -> String {
+    match id {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReleaseAsset {
-    pub id: Option<serde_json::Value>,
+    pub id: Option<Value>,
     pub name: Option<String>,
     pub size: Option<i64>,
     pub download_count: Option<i64>,
@@ -327,7 +312,7 @@ pub struct Branch {
     pub name: String,
     pub protected: Option<bool>,
     pub locked: Option<bool>,
-    pub commit: Option<serde_json::Value>,
+    pub commit: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -337,7 +322,7 @@ pub struct Tag {
     pub target: Option<String>,
     pub target_type: Option<String>,
     pub message: Option<String>,
-    pub commit: Option<serde_json::Value>,
+    pub commit: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -360,20 +345,19 @@ impl Commit {
     }
 
     pub fn author_name(&self) -> &str {
-        if let Some(inner) = &self.commit {
-            if let Some(name) = inner.author.as_ref().and_then(|a| a.name.as_deref()) {
-                return name;
-            }
+        if let Some(name) = self
+            .commit
+            .as_ref()
+            .and_then(|inner| inner.author.as_ref())
+            .and_then(|a| a.name.as_deref())
+        {
+            return name;
         }
-        self.author.as_ref().map(|u| u.login()).unwrap_or("unknown")
+        self.author.as_ref().map_or("unknown", User::login)
     }
 
     pub fn short_sha(&self) -> &str {
-        if self.sha.len() > 8 {
-            &self.sha[..8]
-        } else {
-            &self.sha
-        }
+        &self.sha[..self.sha.floor_char_boundary(8)]
     }
 }
 
@@ -396,10 +380,10 @@ pub struct CommitPerson {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PipelineRun {
-    /// Build serial number, the handle used by most build endpoints.
+    /// Build serial number used by most build endpoints.
     pub sn: Option<String>,
     pub pipeline_id: Option<String>,
-    pub build_number: Option<serde_json::Value>,
+    pub build_number: Option<Value>,
     pub status: Option<String>,
     pub event: Option<String>,
     pub branch: Option<String>,
@@ -420,8 +404,6 @@ pub struct PipelineRun {
     pub user_id: Option<String>,
     #[serde(rename = "userName")]
     pub user_name: Option<String>,
-    /// `dto.LogInfo` exposes the log page as `buildLogUrl`; `web_url` is kept
-    /// for other shapes that may return it.
     #[serde(alias = "buildLogUrl")]
     pub web_url: Option<String>,
     pub commit_title: Option<String>,
@@ -436,20 +418,22 @@ pub struct PipelineRun {
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl PipelineRun {
-    /// `sn` when present, else the pipeline id, so rows are never blank.
     pub fn sn_string(&self) -> String {
-        match self.sn.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(sn) => sn.to_string(),
-            None => self
-                .pipeline_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("-")
-                .to_string(),
-        }
+        self.sn
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.pipeline_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("-")
+            .to_string()
     }
 }
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Statuses {
@@ -469,13 +453,12 @@ pub struct StatusItem {
     pub updated_at: Option<String>,
 }
 
-/// Entry returned by the contents API; may be a file or a directory listing.
+/// Entry returned by the contents API (file or directory listing).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Content {
     pub name: Option<String>,
     pub path: Option<String>,
-    /// `file` or `dir`.
     #[serde(rename = "type")]
     pub kind: Option<String>,
     pub size: Option<i64>,
@@ -483,11 +466,8 @@ pub struct Content {
     pub content: Option<String>,
     pub encoding: Option<String>,
     pub entries: Vec<Content>,
-    #[serde(default)]
     pub lfs_oid: Option<String>,
-    #[serde(default)]
     pub lfs_size: Option<i64>,
-    #[serde(default)]
     pub lfs_download_url: Option<String>,
 }
 
@@ -495,9 +475,8 @@ pub struct Content {
 #[serde(default)]
 pub struct BuildStatus {
     pub status: Option<String>,
-    /// Map of pipeline name → per-pipeline status detail.
     #[serde(rename = "pipelinesStatus")]
-    pub pipelines_status: Option<serde_json::Value>,
+    pub pipelines_status: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -512,7 +491,7 @@ pub struct BuildStage {
     pub start_time: Option<i64>,
     #[serde(rename = "endTime")]
     pub end_time: Option<i64>,
-    pub content: Vec<serde_json::Value>,
+    pub content: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -525,11 +504,10 @@ pub struct StartBuild {
     pub build_log_url: Option<String>,
 }
 
-/// Organization / group.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Organization {
-    pub id: Option<serde_json::Value>,
+    pub id: Option<Value>,
     pub name: Option<String>,
     pub path: Option<String>,
     pub remark: Option<String>,
@@ -556,7 +534,7 @@ pub struct Member {
     pub username: Option<String>,
     pub nickname: Option<String>,
     pub avatar: Option<String>,
-    pub access_level: Option<serde_json::Value>,
+    pub access_level: Option<Value>,
     pub role: Option<String>,
 }
 
@@ -569,7 +547,6 @@ impl Member {
     }
 }
 
-/// Result of a merge request.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MergeResult {
@@ -578,7 +555,6 @@ pub struct MergeResult {
     pub sha: Option<String>,
 }
 
-/// Authenticated user, from `GET /user`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Account {
@@ -599,7 +575,7 @@ impl Account {
     }
 }
 
-/// Diff between two commits, from `GET /-/git/compare/{base}...{head}`.
+/// Diff between two commits from `GET /-/git/compare/{base}...{head}`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Compare {
@@ -699,9 +675,6 @@ mod tests {
         assert!(issue.labels.is_empty());
     }
 
-    // exist because every field is Option + #[serde(default)]: a missing
-    // rename would fail silently as None rather than as a decode error.
-
     #[test]
     fn pipeline_run_reads_camel_case_wire_keys() {
         let raw = r#"{
@@ -744,8 +717,6 @@ mod tests {
 
     #[test]
     fn snake_case_models_stay_snake_case() {
-        // PRs, issues and releases are snake_case; renaming them would break
-        // them just as surely.
         let pr: PullRequest =
             serde_json::from_str(r#"{"number":"1","created_at":"t","comment_count":3}"#).unwrap();
         assert_eq!(pr.created_at.as_deref(), Some("t"));

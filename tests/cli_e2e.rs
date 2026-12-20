@@ -1,31 +1,42 @@
 //! End-to-end integration tests for the `cnb` CLI binary.
 //!
-//! Spins up an in-process mock CNB OpenAPI + OAuth2 HTTP server using only
-//! `tokio::net::TcpListener` (zero extra test dependencies) and exercises
-//! `env!("CARGO_BIN_EXE_cnb")` with isolated `CNB_CONFIG_DIR` and
-//! `CNB_API_ENDPOINT` environments.
+//! Spins up an in-process mock CNB OpenAPI and OAuth2 HTTP server over
+//! `tokio::net::TcpListener` and exercises `CARGO_BIN_EXE_cnb` with isolated
+//! `CNB_CONFIG_DIR` and `CNB_API_ENDPOINT` environments.
 
 use std::collections::HashMap;
-use std::io::Write as _;
+use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{self, Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+use std::{env, fs};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+use url::form_urlencoded;
 
 const BIN: &str = env!("CARGO_BIN_EXE_cnb");
+const BASE_ENV_REMOVALS: &[&str] = &[
+    "CNB_TOKEN",
+    "CNB_TOKEN_FOR_CODEBUDDY",
+    "CNB_HOST",
+    "CNB_REPO_SLUG",
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
 
 static NEXT_ENV_ID: AtomicUsize = AtomicUsize::new(1);
-
-// ---------------------------------------------------------------------------
-// Recorded HTTP requests & in-process mock CNB server
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 struct RecordedRequest {
@@ -38,9 +49,9 @@ struct RecordedRequest {
 
 impl RecordedRequest {
     fn json_body(&self) -> Value {
-        serde_json::from_str(&self.body).unwrap_or_else(|e| {
+        serde_json::from_str(&self.body).unwrap_or_else(|err| {
             panic!(
-                "expected JSON request body on {} {}, got error {e}: {}",
+                "expected JSON request body on {} {}, got error {err}: {}",
                 self.method, self.path, self.body
             )
         })
@@ -62,7 +73,7 @@ impl MockResponse {
             reason: status_reason(status),
             content_type: "application/json",
             extra_headers: vec![("X-Cnb-Request-Id".to_string(), "req-e2e-001".to_string())],
-            body: serde_json::to_string(payload).expect("serialize mock JSON"),
+            body: serde_json::to_string(payload).unwrap(),
         }
     }
 
@@ -93,7 +104,7 @@ fn status_reason(code: u16) -> &'static str {
 struct MockCnbServer {
     addr: SocketAddr,
     requests: Arc<Mutex<Vec<RecordedRequest>>>,
-    task: tokio::task::JoinHandle<()>,
+    task: JoinHandle<()>,
 }
 
 impl Drop for MockCnbServer {
@@ -104,10 +115,8 @@ impl Drop for MockCnbServer {
 
 impl MockCnbServer {
     async fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind mock TcpListener");
-        let addr = listener.local_addr().expect("local_addr");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let req_store = Arc::clone(&requests);
 
@@ -157,18 +166,16 @@ async fn handle_connection(
     stream: TcpStream,
     store: Arc<Mutex<Vec<RecordedRequest>>>,
     server_addr: SocketAddr,
-) -> std::io::Result<()> {
+) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
-    let n = reader.read_line(&mut request_line).await?;
-    if n == 0 {
+    if reader.read_line(&mut request_line).await? == 0 {
         return Ok(());
     }
 
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_uppercase();
     let raw_target = parts.next().unwrap_or("/");
-
     let (path, query) = split_path_and_query(raw_target);
 
     let mut headers = HashMap::new();
@@ -200,13 +207,12 @@ async fn handle_connection(
         buf
     };
 
-    let body = String::from_utf8_lossy(&body_bytes).into_owned();
     let recorded = RecordedRequest {
         method,
         path,
         query,
         headers,
-        body,
+        body: String::from_utf8_lossy(&body_bytes).into_owned(),
     };
     store.lock().await.push(recorded.clone());
 
@@ -232,7 +238,7 @@ async fn handle_connection(
     Ok(())
 }
 
-async fn read_chunked_body(reader: &mut BufReader<TcpStream>) -> std::io::Result<Vec<u8>> {
+async fn read_chunked_body(reader: &mut BufReader<TcpStream>) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let mut size_line = String::new();
@@ -262,7 +268,7 @@ fn split_path_and_query(target: &str) -> (String, HashMap<String, String>) {
     };
     let mut map = HashMap::new();
     if let Some(q) = raw_query {
-        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+        for (k, v) in form_urlencoded::parse(q.as_bytes()) {
             map.insert(k.into_owned(), v.into_owned());
         }
     }
@@ -296,7 +302,6 @@ fn route_request(req: &RecordedRequest, server_addr: SocketAddr) -> MockResponse
     }
 
     match (method, path) {
-        // OAuth2 endpoints
         ("POST", "/oauth2/device/auth") => {
             let base = format!("http://{server_addr}");
             MockResponse::json(
@@ -323,7 +328,6 @@ fn route_request(req: &RecordedRequest, server_addr: SocketAddr) -> MockResponse
         ),
         ("POST", "/oauth2/revoke") => MockResponse::json(200, &json!({})),
 
-        // User & token introspection
         ("GET", "/user") => MockResponse::json(
             200,
             &json!({
@@ -350,7 +354,6 @@ fn route_request(req: &RecordedRequest, server_addr: SocketAddr) -> MockResponse
             }),
         ),
 
-        // Cross-repo user issues (`cnb status`)
         ("GET", "/user/issues") => MockResponse::json(
             200,
             &json!([
@@ -372,7 +375,6 @@ fn route_request(req: &RecordedRequest, server_addr: SocketAddr) -> MockResponse
             ]),
         ),
 
-        // Repo issues & empty issue comments
         ("GET", "/acme/rocket/-/issues") => MockResponse::json(
             200,
             &json!([
@@ -400,76 +402,7 @@ fn route_request(req: &RecordedRequest, server_addr: SocketAddr) -> MockResponse
         ),
         ("GET", "/acme/rocket/-/issues/42/comments") => MockResponse::json(200, &json!([])),
 
-        // Workspaces list, start, stop, delete
-        ("GET", "/workspace/list") => {
-            let all_items = vec![
-                json!({
-                    "sn": "cnb-ws-run-01",
-                    "pipeline_id": "pipe-run-01",
-                    "slug": "acme/rocket",
-                    "branch": "main",
-                    "status": "running",
-                    "ssh": true,
-                    "workspace": "/workspace",
-                    "repo_url": "https://cnb.cool/acme/rocket",
-                    "create_time": "2026-12-12T10:00:00.000Z",
-                    "duration": 120000,
-                    "file_count": 0,
-                    "commit_count": 0,
-                    "remote_stash_count": 0,
-                    "restore_id": ""
-                }),
-                json!({
-                    "sn": "cnb-ws-bak-02",
-                    "pipeline_id": "pipe-bak-02",
-                    "slug": "acme/rocket",
-                    "branch": "feat/unrestored",
-                    "status": "closed",
-                    "ssh": true,
-                    "workspace": "/workspace",
-                    "repo_url": "https://cnb.cool/acme/rocket",
-                    "create_time": "2026-12-11T10:00:00.000Z",
-                    "duration": 360000,
-                    "file_count": 4,
-                    "file_list": "src/lib.rs,Cargo.toml",
-                    "commit_count": 1,
-                    "remote_stash_count": 0,
-                    "restore_id": ""
-                }),
-            ];
-
-            let filtered: Vec<Value> = all_items
-                .into_iter()
-                .filter(|item| {
-                    if let Some(st) = req.query.get("status").filter(|s| !s.is_empty())
-                        && item["status"].as_str() != Some(st.as_str())
-                    {
-                        return false;
-                    }
-                    if let Some(br) = req.query.get("branch").filter(|s| !s.is_empty())
-                        && item["branch"].as_str() != Some(br.as_str())
-                    {
-                        return false;
-                    }
-                    if let Some(sl) = req.query.get("slug").filter(|s| !s.is_empty())
-                        && item["slug"].as_str() != Some(sl.as_str())
-                    {
-                        return false;
-                    }
-                    true
-                })
-                .collect();
-
-            MockResponse::json(
-                200,
-                &json!({
-                    "total": filtered.len(),
-                    "hasMore": false,
-                    "pageInfo": { "page": 1, "page_size": 20 },
-                    "list": filtered
-                }),
-            )
-        }
+        ("GET", "/workspace/list") => workspace_list_response(req),
         ("POST", "/acme/rocket/-/workspace/start") => MockResponse::json(
             200,
             &json!({
@@ -495,7 +428,6 @@ fn route_request(req: &RecordedRequest, server_addr: SocketAddr) -> MockResponse
             }),
         ),
 
-        // Custom compute workspace build & cloud image pre-build
         ("POST", "/acme/rocket/-/build/start") => MockResponse::json(
             200,
             &json!({
@@ -506,7 +438,6 @@ fn route_request(req: &RecordedRequest, server_addr: SocketAddr) -> MockResponse
             }),
         ),
 
-        // NPC trigger
         ("POST", "/acme/rocket/-/npc/start") => MockResponse::json(
             200,
             &json!({
@@ -517,7 +448,6 @@ fn route_request(req: &RecordedRequest, server_addr: SocketAddr) -> MockResponse
             }),
         ),
 
-        // Knowledge base RAG query (both GET and POST supported in CNB Swagger)
         ("GET" | "POST", "/acme/rocket/-/knowledge/base/query") => MockResponse::json(
             200,
             &json!([
@@ -529,58 +459,9 @@ fn route_request(req: &RecordedRequest, server_addr: SocketAddr) -> MockResponse
             ]),
         ),
 
-        // AI chat completions (supports both stream=true SSE and standard JSON)
-        ("POST", "/acme/rocket/-/ai/chat/completions") => {
-            let parsed: Value = serde_json::from_str(&req.body).unwrap_or_default();
-            if parsed.get("stream").and_then(Value::as_bool) == Some(true) {
-                let chunk = json!({
-                    "id": "chatcmpl-e2e-stream",
-                    "object": "chat.completion.chunk",
-                    "created": 1765580000,
-                    "model": "deepseek-chat",
-                    "choices": [
-                        {
-                            "index": 0,
-                            "delta": {
-                                "role": "assistant",
-                                "content": "Rocket uses an event-driven command bus on tokio."
-                            },
-                            "finish_reason": "stop"
-                        }
-                    ]
-                });
-                MockResponse::sse(format!("data: {chunk}\n\ndata: [DONE]\n\n"))
-            } else {
-                MockResponse::json(
-                    200,
-                    &json!({
-                        "id": "chatcmpl-e2e-json",
-                        "object": "chat.completion",
-                        "created": 1765580000,
-                        "model": "deepseek-chat",
-                        "choices": [
-                            {
-                                "index": 0,
-                                "finish_reason": "stop",
-                                "message": {
-                                    "role": "assistant",
-                                    "content": "Rocket uses an event-driven command bus on tokio."
-                                }
-                            }
-                        ]
-                    }),
-                )
-            }
-        }
+        ("POST", "/acme/rocket/-/ai/chat/completions") => ai_chat_response(&req.body),
 
-        _ => route_dynamic_path(method, path),
-    }
-}
-
-fn route_dynamic_path(method: &str, path: &str) -> MockResponse {
-    // Repository labels (`cnb label list`)
-    if method == "GET" && path == "/acme/rocket/-/labels" {
-        return MockResponse::json(
+        ("GET", "/acme/rocket/-/labels") => MockResponse::json(
             200,
             &json!([
                 {
@@ -589,12 +470,8 @@ fn route_dynamic_path(method: &str, path: &str) -> MockResponse {
                     "description": "Something is broken"
                 }
             ]),
-        );
-    }
-
-    // NPC search & observability (`cnb npc search`, `cnb npc prs`)
-    if method == "GET" && path == "/search/npc" {
-        return MockResponse::json(
+        ),
+        ("GET", "/search/npc") => MockResponse::json(
             200,
             &json!([
                 {
@@ -606,11 +483,8 @@ fn route_dynamic_path(method: &str, path: &str) -> MockResponse {
                     "pull_request_merged_count": 30
                 }
             ]),
-        );
-    }
-
-    if method == "GET" && path == "/acme/rocket/-/npc-observability/prs" {
-        return MockResponse::json(
+        ),
+        ("GET", "/acme/rocket/-/npc-observability/prs") => MockResponse::json(
             200,
             &json!({
                 "total": 1,
@@ -628,10 +502,116 @@ fn route_dynamic_path(method: &str, path: &str) -> MockResponse {
                     }
                 ]
             }),
-        );
-    }
+        ),
 
-    // Build AI usage audit (`cnb ai audit <SN>`)
+        _ => route_dynamic_path(method, path),
+    }
+}
+
+fn workspace_list_response(req: &RecordedRequest) -> MockResponse {
+    let all_items = vec![
+        json!({
+            "sn": "cnb-ws-run-01",
+            "pipeline_id": "pipe-run-01",
+            "slug": "acme/rocket",
+            "branch": "main",
+            "status": "running",
+            "ssh": true,
+            "workspace": "/workspace",
+            "repo_url": "https://cnb.cool/acme/rocket",
+            "create_time": "2026-12-12T10:00:00.000Z",
+            "duration": 120000,
+            "file_count": 0,
+            "commit_count": 0,
+            "remote_stash_count": 0,
+            "restore_id": ""
+        }),
+        json!({
+            "sn": "cnb-ws-bak-02",
+            "pipeline_id": "pipe-bak-02",
+            "slug": "acme/rocket",
+            "branch": "feat/unrestored",
+            "status": "closed",
+            "ssh": true,
+            "workspace": "/workspace",
+            "repo_url": "https://cnb.cool/acme/rocket",
+            "create_time": "2026-12-11T10:00:00.000Z",
+            "duration": 360000,
+            "file_count": 4,
+            "file_list": "src/lib.rs,Cargo.toml",
+            "commit_count": 1,
+            "remote_stash_count": 0,
+            "restore_id": ""
+        }),
+    ];
+
+    let filtered: Vec<Value> = all_items
+        .into_iter()
+        .filter(|item| {
+            ["status", "branch", "slug"].iter().all(|key| {
+                match req.query.get(*key).filter(|s| !s.is_empty()) {
+                    Some(expected) => item[*key].as_str() == Some(expected.as_str()),
+                    None => true,
+                }
+            })
+        })
+        .collect();
+
+    MockResponse::json(
+        200,
+        &json!({
+            "total": filtered.len(),
+            "hasMore": false,
+            "pageInfo": { "page": 1, "page_size": 20 },
+            "list": filtered
+        }),
+    )
+}
+
+fn ai_chat_response(body: &str) -> MockResponse {
+    let parsed: Value = serde_json::from_str(body).unwrap_or_default();
+    if parsed.get("stream").and_then(Value::as_bool) == Some(true) {
+        let chunk = json!({
+            "id": "chatcmpl-e2e-stream",
+            "object": "chat.completion.chunk",
+            "created": 1765580000,
+            "model": "deepseek-chat",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "content": "Rocket uses an event-driven command bus on tokio."
+                    },
+                    "finish_reason": "stop"
+                }
+            ]
+        });
+        MockResponse::sse(format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+    } else {
+        MockResponse::json(
+            200,
+            &json!({
+                "id": "chatcmpl-e2e-json",
+                "object": "chat.completion",
+                "created": 1765580000,
+                "model": "deepseek-chat",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": "Rocket uses an event-driven command bus on tokio."
+                        }
+                    }
+                ]
+            }),
+        )
+    }
+}
+
+fn route_dynamic_path(method: &str, path: &str) -> MockResponse {
     if method == "GET" && path.starts_with("/acme/rocket/-/build/logs/ai-audit/") {
         return MockResponse::json(
             200,
@@ -660,7 +640,7 @@ fn route_dynamic_path(method: &str, path: &str) -> MockResponse {
             }),
         );
     }
-    // Workspace connection details: GET /{repo}/-/workspace/detail/{sn}
+
     if method == "GET" && path.starts_with("/acme/rocket/-/workspace/detail/") {
         let sn = path
             .trim_start_matches("/acme/rocket/-/workspace/detail/")
@@ -692,7 +672,6 @@ fn route_dynamic_path(method: &str, path: &str) -> MockResponse {
         );
     }
 
-    // Build status polling: GET /{repo}/-/build/status/{sn}
     if method == "GET" && path.starts_with("/acme/rocket/-/build/status/") {
         return MockResponse::json(
             200,
@@ -711,7 +690,6 @@ fn route_dynamic_path(method: &str, path: &str) -> MockResponse {
         );
     }
 
-    // Docker package registry discovery (`cnb ws image list`)
     if method == "GET" && path.ends_with("/-/packages") {
         return MockResponse::json(
             200,
@@ -762,10 +740,6 @@ fn route_dynamic_path(method: &str, path: &str) -> MockResponse {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Isolated per-test filesystem + command runner
-// ---------------------------------------------------------------------------
-
 struct TestEnv {
     root: PathBuf,
     config_dir: PathBuf,
@@ -774,40 +748,37 @@ struct TestEnv {
 
 impl Drop for TestEnv {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
 impl TestEnv {
     fn new() -> Self {
         let id = NEXT_ENV_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("cnb_cli_e2e_{}_{id}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = env::temp_dir().join(format!("cnb_cli_e2e_{}_{id}", process::id()));
+        let _ = fs::remove_dir_all(&root);
         let config_dir = root.join("cnb_config");
         let work_dir = root.join("rocket_repo");
-        std::fs::create_dir_all(&config_dir).expect("create config_dir");
-        std::fs::create_dir_all(work_dir.join(".git")).expect("create .git");
-        std::fs::create_dir_all(work_dir.join(".ide")).expect("create .ide");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::create_dir_all(work_dir.join(".git")).unwrap();
+        fs::create_dir_all(work_dir.join(".ide")).unwrap();
 
-        // Local git fixture pointing at cnb.cool/acme/rocket on branch main.
-        std::fs::write(work_dir.join(".git/HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
-        std::fs::write(
+        fs::write(work_dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
             work_dir.join(".git/config"),
             "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://cnb.cool/acme/rocket.git\n",
         )
-        .expect("write .git/config");
-
-        // Repository Dockerfile + lockfile for 4-layer image reuse inheritance.
-        std::fs::write(
+        .unwrap();
+        fs::write(
             work_dir.join(".ide/Dockerfile"),
             "FROM rust:1.85\nRUN apt-get update && apt-get install -y openssh-server\n",
         )
-        .expect("write .ide/Dockerfile");
-        std::fs::write(
+        .unwrap();
+        fs::write(
             work_dir.join("Cargo.lock"),
             "# This file is automatically @generated by Cargo.\nversion = 4\n",
         )
-        .expect("write Cargo.lock");
+        .unwrap();
 
         Self {
             root,
@@ -820,8 +791,16 @@ impl TestEnv {
         self.config_dir.join("token")
     }
 
+    fn write_token_store(&self, payload: &Value) {
+        fs::write(
+            self.token_file(),
+            serde_json::to_string_pretty(payload).unwrap(),
+        )
+        .unwrap();
+    }
+
     fn seed_multihost_tokens(&self) {
-        let payload = json!({
+        self.write_token_store(&json!({
             "auths": {
                 "cnb.cool": {
                     "access_token": "tok_cnb_primary",
@@ -838,12 +817,7 @@ impl TestEnv {
                     "client_id": "cnb_cli"
                 }
             }
-        });
-        std::fs::write(
-            self.token_file(),
-            serde_json::to_string_pretty(&payload).expect("serialize token json"),
-        )
-        .expect("write token file");
+        }));
     }
 
     fn cmd(&self, api_endpoint: &str) -> Command {
@@ -852,18 +826,35 @@ impl TestEnv {
             .env("CNB_CONFIG_DIR", &self.config_dir)
             .env("CNB_API_ENDPOINT", api_endpoint)
             .env("NO_COLOR", "1")
-            .env_remove("CNB_TOKEN")
-            .env_remove("CNB_TOKEN_FOR_CODEBUDDY")
-            .env_remove("CNB_HOST")
-            .env_remove("CNB_REPO_SLUG")
-            .env_remove("HTTP_PROXY")
-            .env_remove("http_proxy")
-            .env_remove("HTTPS_PROXY")
-            .env_remove("https_proxy")
-            .env_remove("ALL_PROXY")
-            .env_remove("all_proxy")
             .env("NO_PROXY", "127.0.0.1,localhost");
+        for key in BASE_ENV_REMOVALS {
+            cmd.env_remove(key);
+        }
         cmd
+    }
+
+    fn spawn_mcp(&self, api_endpoint: &str) -> McpSession {
+        let mut cmd = tokio::process::Command::new(BIN);
+        cmd.arg("mcp")
+            .current_dir(&self.work_dir)
+            .env("CNB_CONFIG_DIR", &self.config_dir)
+            .env("CNB_API_ENDPOINT", api_endpoint)
+            .env("NO_COLOR", "1")
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for key in BASE_ENV_REMOVALS {
+            cmd.env_remove(key);
+        }
+        let mut child = cmd.spawn().expect("spawn `cnb mcp`");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        McpSession {
+            child,
+            stdin: Some(stdin),
+            reader: BufReader::new(stdout),
+        }
     }
 
     fn run_raw(&self, api_endpoint: &str, args: &[&str]) -> CmdResult {
@@ -871,7 +862,7 @@ impl TestEnv {
             .cmd(api_endpoint)
             .args(args)
             .output()
-            .unwrap_or_else(|e| panic!("failed to execute cnb {args:?}: {e}"));
+            .unwrap_or_else(|err| panic!("failed to execute cnb {args:?}: {err}"));
         CmdResult::from_output(args, out)
     }
 
@@ -906,14 +897,91 @@ impl TestEnv {
         }
         let mut child = command
             .spawn()
-            .unwrap_or_else(|e| panic!("spawn cnb {args:?}: {e}"));
+            .unwrap_or_else(|err| panic!("spawn cnb {args:?}: {err}"));
         if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(stdin_text.as_bytes())
-                .expect("write child stdin");
+            stdin.write_all(stdin_text.as_bytes()).unwrap();
         }
-        let out = child.wait_with_output().expect("wait child output");
+        let out = child.wait_with_output().unwrap();
         CmdResult::from_output(args, out)
+    }
+}
+
+struct McpSession {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    reader: BufReader<ChildStdout>,
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+    }
+}
+
+impl McpSession {
+    async fn send_ndjson(&mut self, msg: &Value) {
+        let mut line = serde_json::to_string(msg).unwrap();
+        line.push('\n');
+        let stdin = self.stdin.as_mut().unwrap();
+        stdin.write_all(line.as_bytes()).await.unwrap();
+        stdin.flush().await.unwrap();
+    }
+
+    async fn send_content_length(&mut self, msg: &Value) {
+        let payload = serde_json::to_string(msg).unwrap();
+        let frame = format!("Content-Length: {}\r\n\r\n{}", payload.len(), payload);
+        let stdin = self.stdin.as_mut().unwrap();
+        stdin.write_all(frame.as_bytes()).await.unwrap();
+        stdin.flush().await.unwrap();
+    }
+
+    async fn recv(&mut self) -> Value {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let mut line = String::new();
+                let n = self.reader.read_line(&mut line).await.unwrap();
+                assert!(n > 0, "unexpected EOF on `cnb mcp` stdout");
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if trimmed.starts_with('{') {
+                    return serde_json::from_str(trimmed).unwrap_or_else(|err| {
+                        panic!("invalid NDJSON from `cnb mcp` ({err}): {trimmed}")
+                    });
+                }
+                let lower = trimmed.to_ascii_lowercase();
+                if let Some(rest) = lower.strip_prefix("content-length:") {
+                    let len: usize = rest
+                        .trim()
+                        .parse()
+                        .expect("valid Content-Length integer from `cnb mcp`");
+                    loop {
+                        let mut hdr = String::new();
+                        let hn = self.reader.read_line(&mut hdr).await.unwrap();
+                        if hn == 0 || hdr == "\r\n" || hdr == "\n" {
+                            break;
+                        }
+                    }
+                    let mut buf = vec![0u8; len];
+                    self.reader.read_exact(&mut buf).await.unwrap();
+                    return serde_json::from_slice(&buf).unwrap_or_else(|err| {
+                        panic!(
+                            "invalid framed JSON from `cnb mcp` ({err}): {}",
+                            String::from_utf8_lossy(&buf)
+                        )
+                    });
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for JSON-RPC response from `cnb mcp`")
+    }
+
+    async fn finish(mut self) {
+        self.stdin.take();
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
+        let _ = self.child.kill().await;
     }
 }
 
@@ -943,9 +1011,9 @@ impl CmdResult {
     }
 
     fn stdout_json(&self) -> Value {
-        serde_json::from_str(&self.stdout).unwrap_or_else(|e| {
+        serde_json::from_str(&self.stdout).unwrap_or_else(|err| {
             panic!(
-                "expected valid JSON stdout from `cnb {}`, got {e}:\n--- stdout ---\n{}\n--- stderr ---\n{}",
+                "expected valid JSON stdout from `cnb {}`, got {err}:\n--- stdout ---\n{}\n--- stderr ---\n{}",
                 self.args.join(" "),
                 self.stdout,
                 self.stderr
@@ -954,12 +1022,8 @@ impl CmdResult {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 1. Full CLI tree sanity & shell completions
-// ---------------------------------------------------------------------------
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn e2e_cli_help_tree_and_zsh_completion() {
+#[test]
+fn e2e_cli_help_tree_and_zsh_completion() {
     let env = TestEnv::new();
     let ep = "http://127.0.0.1:9";
 
@@ -989,7 +1053,6 @@ async fn e2e_cli_help_tree_and_zsh_completion() {
         );
     }
 
-    // Verify top-level help exposes the new commands & aliases.
     let root_help = env.run_ok(ep, &["--help"]).stdout;
     for expected in ["workspace", "status", "npc", "ai", "mcp", "label", "co"] {
         assert!(
@@ -998,7 +1061,6 @@ async fn e2e_cli_help_tree_and_zsh_completion() {
         );
     }
 
-    // Verify zsh completion script generation.
     let zsh = env.run_ok(ep, &["completion", "zsh"]);
     assert!(
         zsh.stdout.contains("#compdef cnb") || zsh.stdout.contains("_cnb"),
@@ -1007,17 +1069,12 @@ async fn e2e_cli_help_tree_and_zsh_completion() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 2. Multi-host `~/.cnb/token`, `auth status`, OAuth refresh & `git-credential`
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_token_multihost_auth_status_refresh_and_git_credential_security() {
     let server = MockCnbServer::start().await;
     let env = TestEnv::new();
     env.seed_multihost_tokens();
 
-    // Multi-host read compatibility (`cnb.cool` vs `corp.cnb.internal:8443`).
     let tok_main = env.run_ok(&server.base_url(), &["auth", "token"]);
     assert_eq!(tok_main.stdout.trim(), "tok_cnb_primary");
 
@@ -1027,7 +1084,6 @@ async fn e2e_token_multihost_auth_status_refresh_and_git_credential_security() {
     );
     assert_eq!(tok_corp.stdout.trim(), "tok_corp_secondary");
 
-    // `cnb auth status` live verification against `/user` + `/user/token/introspect`.
     let status_human = env.run_ok(&server.base_url(), &["auth", "status"]);
     let user_req = server
         .last_request("GET", "/user")
@@ -1055,9 +1111,8 @@ async fn e2e_token_multihost_auth_status_refresh_and_git_credential_security() {
     assert_eq!(status_json["login"], json!("octocat"));
     assert_eq!(status_json["verified_online"], json!(true));
 
-    // Verify updating `cnb.cool`'s cached login preserved `corp.cnb.internal:8443` in `auths`!
-    let saved_raw = std::fs::read_to_string(env.token_file()).expect("read saved token file");
-    let saved_val: Value = serde_json::from_str(&saved_raw).expect("parse saved token JSON");
+    let saved_raw = fs::read_to_string(env.token_file()).unwrap();
+    let saved_val: Value = serde_json::from_str(&saved_raw).unwrap();
     assert_eq!(
         saved_val["auths"]["cnb.cool"]["login"],
         json!("octocat"),
@@ -1072,15 +1127,10 @@ async fn e2e_token_multihost_auth_status_refresh_and_git_credential_security() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(env.token_file())
-            .expect("stat token file")
-            .permissions()
-            .mode()
-            & 0o777;
+        let mode = fs::metadata(env.token_file()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "~/.cnb/token must be chmod 0600");
     }
 
-    // `cnb git-credential get` MUST reject untrusted third-party hosts even when CNB_TOKEN is set!
     let untrusted = env.run_with_stdin(
         &server.base_url(),
         &["git-credential", "get"],
@@ -1098,7 +1148,6 @@ async fn e2e_token_multihost_auth_status_refresh_and_git_credential_security() {
         untrusted.stdout
     );
 
-    // Allowed default CNB host receives credentials.
     let trusted_env = env.run_with_stdin(
         &server.base_url(),
         &["git-credential", "get"],
@@ -1117,7 +1166,6 @@ async fn e2e_token_multihost_auth_status_refresh_and_git_credential_security() {
             .contains("password=super_secret_env_token\n")
     );
 
-    // Secondary authenticated host in `~/.cnb/token` is also allowed and gets its own host token.
     let trusted_corp = env.run_with_stdin(
         &server.base_url(),
         &["git-credential", "get"],
@@ -1136,8 +1184,7 @@ async fn e2e_token_multihost_auth_status_refresh_and_git_credential_security() {
             .contains("password=tok_corp_secondary\n")
     );
 
-    // Expired token auto-refresh via `POST /oauth2/token` preserving multi-host envelope.
-    let expired_store = json!({
+    env.write_token_store(&json!({
         "auths": {
             "cnb.cool": {
                 "access_token": "tok_expired_old",
@@ -1152,12 +1199,7 @@ async fn e2e_token_multihost_auth_status_refresh_and_git_credential_security() {
                 "client_id": "cnb_cli"
             }
         }
-    });
-    std::fs::write(
-        env.token_file(),
-        serde_json::to_string_pretty(&expired_store).unwrap(),
-    )
-    .unwrap();
+    }));
 
     let refreshed_tok = env.run_ok(&server.base_url(), &["auth", "token"]);
     assert_eq!(refreshed_tok.stdout.trim(), "tok_refreshed_e2e");
@@ -1167,11 +1209,6 @@ async fn e2e_token_multihost_auth_status_refresh_and_git_credential_security() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 3. Output engine E2E: `--json`, `--jq`, `--template`, empty `[]`, `api -i`,
-//    bare `cnb user` & `cnb browse -n`
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_output_engine_json_jq_template_api_include_user_and_browse() {
     let server = MockCnbServer::start().await;
@@ -1179,7 +1216,6 @@ async fn e2e_output_engine_json_jq_template_api_include_user_and_browse() {
     env.seed_multihost_tokens();
     let ep = server.base_url();
 
-    // `--json` field projection
     let issues_json = env
         .run_ok(
             &ep,
@@ -1201,14 +1237,12 @@ async fn e2e_output_engine_json_jq_template_api_include_user_and_browse() {
         ])
     );
 
-    // `-q` / `--jq` filtering
     let jq_out = env.run_ok(
         &ep,
         &["issue", "list", "-R", "acme/rocket", "-q", ".[0].title"],
     );
     assert_eq!(jq_out.stdout.trim(), "First rocket issue");
 
-    // `-t` / `--template` with `{{"\n"}}` quoted string literal and `{{- -}}` whitespace trim
     let tpl_out = env.run_ok(
         &ep,
         &[
@@ -1227,7 +1261,6 @@ async fn e2e_output_engine_json_jq_template_api_include_user_and_browse() {
         "1=First rocket issue\n2=Second rocket issue"
     );
 
-    // Empty `cnb issue comments --json` MUST emit `[]` instead of empty stdout!
     let empty_comments = env.run_ok(
         &ep,
         &["issue", "comments", "42", "-R", "acme/rocket", "--json"],
@@ -1238,7 +1271,7 @@ async fn e2e_output_engine_json_jq_template_api_include_user_and_browse() {
         "empty comments --json must emit []"
     );
 
-    // Also verify `--json FIELDS <POSITIONAL>` (`num_args = 0..=1`) does not swallow `42`!
+    // Ensure `--json FIELDS` (`num_args = 0..=1`) does not swallow positional `42`
     let empty_comments_projected = env.run_ok(
         &ep,
         &[
@@ -1253,7 +1286,6 @@ async fn e2e_output_engine_json_jq_template_api_include_user_and_browse() {
     );
     assert_eq!(empty_comments_projected.stdout_json(), json!([]));
 
-    // `cnb api -i` printing response status line + headers + body
     let api_inc = env.run_ok(&ep, &["api", "-i", "/user"]);
     let combined_lower = api_inc.combined().to_ascii_lowercase();
     assert!(
@@ -1272,7 +1304,6 @@ async fn e2e_output_engine_json_jq_template_api_include_user_and_browse() {
         api_inc.stdout
     );
 
-    // Bare `cnb user` defaults to `cnb user view`
     let bare_user = env.run_ok(&ep, &["user"]);
     assert!(
         bare_user.stdout.contains("octocat"),
@@ -1280,7 +1311,6 @@ async fn e2e_output_engine_json_jq_template_api_include_user_and_browse() {
         bare_user.stdout
     );
 
-    // Bare `cnb browse -n` prints repo home URL without opening a browser
     let bare_browse = env.run_ok(&ep, &["browse", "-n"]);
     assert_eq!(bare_browse.stdout.trim(), "https://cnb.cool/acme/rocket");
 
@@ -1295,10 +1325,6 @@ async fn e2e_output_engine_json_jq_template_api_include_user_and_browse() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 4. Workspace lifecycle, 4-Layer Image Reuse, SSH `--config` & backup safety
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_workspace_lifecycle_and_four_layer_image_reuse() {
     let server = MockCnbServer::start().await;
@@ -1306,7 +1332,6 @@ async fn e2e_workspace_lifecycle_and_four_layer_image_reuse() {
     env.seed_multihost_tokens();
     let ep = server.base_url();
 
-    // 4a. `cnb ws list --json` & table output
     let ws_json = env.run_ok(&ep, &["ws", "list", "--json"]).stdout_json();
     let ws_arr = ws_json
         .as_array()
@@ -1318,7 +1343,6 @@ async fn e2e_workspace_lifecycle_and_four_layer_image_reuse() {
     assert!(ws_table.stdout.contains("cnb-ws-run-01"));
     assert!(ws_table.stdout.contains("acme/rocket"));
 
-    // 4b. Standard `cnb ws up` -> hits `POST /{repo}/-/workspace/start`
     server.clear_requests().await;
     let std_up = env.run_ok(&ep, &["ws", "up", "-R", "acme/rocket", "-b", "main"]);
     assert!(
@@ -1332,8 +1356,6 @@ async fn e2e_workspace_lifecycle_and_four_layer_image_reuse() {
         .expect("standard `cnb ws up` must POST /{repo}/-/workspace/start");
     assert_eq!(std_req.json_body()["branch"], json!("main"));
 
-    // 4c. Custom compute + 4-layer image reuse (`--cpus 32 --gpu --cache-volume /root/.cargo:cow`)
-    //     -> hits `POST /{repo}/-/build/start` with valid inline `.cnb.yml` YAML!
     server.clear_requests().await;
     let custom_up = env.run_ok(
         &ep,
@@ -1369,8 +1391,8 @@ async fn e2e_workspace_lifecycle_and_four_layer_image_reuse() {
     let yaml_str = build_json["config"]
         .as_str()
         .expect("build/start request must carry inline YAML `config`");
-    let parsed_yaml: serde_yaml::Value =
-        serde_yaml::from_str(yaml_str).expect("inline `.cnb.yml` config must be valid YAML");
+    let parsed_yaml: Value =
+        serde_saphyr::from_str(yaml_str).expect("inline `.cnb.yml` config must be valid YAML");
     let yaml_debug = serde_json::to_string(&parsed_yaml).unwrap_or_default();
     assert!(
         yaml_debug.contains("vscode"),
@@ -1392,7 +1414,6 @@ async fn e2e_workspace_lifecycle_and_four_layer_image_reuse() {
         "generated YAML must include `docker` block with cache volume + inherited repo config, got:\n{yaml_str}"
     );
 
-    // 4d. `cnb ws profile save/list/show/delete` + `cnb ws up -P <profile>`
     env.run_ok(
         &ep,
         &[
@@ -1431,7 +1452,6 @@ async fn e2e_workspace_lifecycle_and_four_layer_image_reuse() {
     let after_del = env.run_ok(&ep, &["ws", "profile", "list"]);
     assert!(!after_del.stdout.contains("rust-turbo"));
 
-    // 4e. `cnb ws image list` & `cnb ws image build`
     let img_list = env.run_ok(&ep, &["ws", "image", "list", "-R", "acme/rocket"]);
     assert!(
         img_list.stdout.contains("dev-env"),
@@ -1454,14 +1474,12 @@ async fn e2e_workspace_lifecycle_and_four_layer_image_reuse() {
     let img_yaml = img_build_json["config"]
         .as_str()
         .expect("image build must include inline `.cnb.yml`");
-    let _: serde_yaml::Value =
-        serde_yaml::from_str(img_yaml).expect("image build config must be valid YAML");
+    let _: Value = serde_saphyr::from_str(img_yaml).expect("image build config must be valid YAML");
     assert!(
         img_yaml.contains("docker.cnb.cool/acme/rocket/dev-env"),
         "image build YAML should target repo's dev-env registry image, got:\n{img_yaml}"
     );
 
-    // 4f. `cnb ws ssh --config` generating valid OpenSSH Host stanza
     let ssh_cfg = env.run_ok(
         &ep,
         &[
@@ -1483,7 +1501,6 @@ async fn e2e_workspace_lifecycle_and_four_layer_image_reuse() {
         ssh_cfg.stdout
     );
 
-    // 4g. `cnb ws delete` refusing to delete un-restored backed-up workspace without `--force`
     server.clear_requests().await;
     let refused_del = env.run_raw(&ep, &["ws", "delete", "cnb-ws-bak-02"]);
     assert!(
@@ -1498,8 +1515,7 @@ async fn e2e_workspace_lifecycle_and_four_layer_image_reuse() {
         "must NOT call POST /workspace/delete when backup guard blocks deletion"
     );
 
-    let forced_del = env.run_ok(&ep, &["ws", "delete", "cnb-ws-bak-02", "--force"]);
-    let _ = forced_del;
+    env.run_ok(&ep, &["ws", "delete", "cnb-ws-bak-02", "--force"]);
     assert!(
         server
             .last_request("POST", "/workspace/delete")
@@ -1509,10 +1525,6 @@ async fn e2e_workspace_lifecycle_and_four_layer_image_reuse() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 5. Status, NPC, AI Chat (`--kb`), and stdio MCP JSON-RPC Server E2E
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_status_npc_ai_and_mcp_stdio_server() {
     let server = MockCnbServer::start().await;
@@ -1520,7 +1532,6 @@ async fn e2e_status_npc_ai_and_mcp_stdio_server() {
     env.seed_multihost_tokens();
     let ep = server.base_url();
 
-    // 5a. `cnb status --json`
     let st_json = env.run_ok(&ep, &["status", "--json"]).stdout_json();
     let st_dump = serde_json::to_string(&st_json).unwrap();
     assert!(
@@ -1528,7 +1539,6 @@ async fn e2e_status_npc_ai_and_mcp_stdio_server() {
         "`cnb status --json` must aggregate running workspaces and open user issues, got:\n{st_dump}"
     );
 
-    // 5b. `cnb npc run @CodeBuddy -p "fix bug"`
     server.clear_requests().await;
     let npc_out = env.run_ok(
         &ep,
@@ -1555,7 +1565,6 @@ async fn e2e_status_npc_ai_and_mcp_stdio_server() {
     assert_eq!(npc_body["npc"], json!("@CodeBuddy"));
     assert_eq!(npc_body["userPrompt"], json!("fix bug"));
 
-    // 5c. `cnb ai chat "explain architecture" --kb`
     server.clear_requests().await;
     let ai_out = env.run_ok(
         &ep,
@@ -1590,56 +1599,25 @@ async fn e2e_status_npc_ai_and_mcp_stdio_server() {
         chat_req.body
     );
 
-    // 5d. `cnb mcp` over piped stdin/stdout (NDJSON framing)
     exercise_mcp_ndjson(&env, &ep).await;
-
-    // 5e. `cnb mcp` with LSP `Content-Length:` framing
     exercise_mcp_content_length(&env, &ep).await;
 }
 
 async fn exercise_mcp_ndjson(env: &TestEnv, api_endpoint: &str) {
-    let mut child = tokio::process::Command::new(BIN)
-        .arg("mcp")
-        .current_dir(&env.work_dir)
-        .env("CNB_CONFIG_DIR", &env.config_dir)
-        .env("CNB_API_ENDPOINT", api_endpoint)
-        .env("NO_COLOR", "1")
-        .env_remove("CNB_TOKEN")
-        .env_remove("CNB_TOKEN_FOR_CODEBUDDY")
-        .env_remove("CNB_HOST")
-        .env_remove("HTTP_PROXY")
-        .env_remove("http_proxy")
-        .env_remove("HTTPS_PROXY")
-        .env_remove("https_proxy")
-        .env_remove("ALL_PROXY")
-        .env_remove("all_proxy")
-        .env("NO_PROXY", "127.0.0.1,localhost")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn `cnb mcp`");
+    let mut mcp = env.spawn_mcp(api_endpoint);
 
-    let mut stdin = child.stdin.take().expect("mcp child stdin");
-    let stdout = child.stdout.take().expect("mcp child stdout");
-    let mut reader = BufReader::new(stdout);
-
-    // 1. initialize
-    send_ndjson(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": { "name": "cnb-e2e", "version": "1.0.0" }
-            }
-        }),
-    )
+    mcp.send_ndjson(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "cnb-e2e", "version": "1.0.0" }
+        }
+    }))
     .await;
-    let init_resp = recv_mcp_message(&mut reader).await;
+    let init_resp = mcp.recv().await;
     assert_eq!(init_resp["jsonrpc"], json!("2.0"));
     assert_eq!(init_resp["id"], json!(1));
     assert!(
@@ -1647,28 +1625,20 @@ async fn exercise_mcp_ndjson(env: &TestEnv, api_endpoint: &str) {
         "MCP initialize must advertise tools capability: {init_resp}"
     );
 
-    // 2. notifications/initialized (no response expected)
-    send_ndjson(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized"
-        }),
-    )
+    mcp.send_ndjson(&json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+    }))
     .await;
 
-    // 3. tools/list
-    send_ndjson(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/list",
-            "params": {}
-        }),
-    )
+    mcp.send_ndjson(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list",
+        "params": {}
+    }))
     .await;
-    let list_resp = recv_mcp_message(&mut reader).await;
+    let list_resp = mcp.recv().await;
     assert_eq!(list_resp["id"], json!(2));
     let tools = list_resp["result"]["tools"]
         .as_array()
@@ -1690,21 +1660,17 @@ async fn exercise_mcp_ndjson(env: &TestEnv, api_endpoint: &str) {
         );
     }
 
-    // 4. tools/call -> `cnb_guide`
-    send_ndjson(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "cnb_guide",
-                "arguments": { "query": "vscode" }
-            }
-        }),
-    )
+    mcp.send_ndjson(&json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "cnb_guide",
+            "arguments": { "query": "vscode" }
+        }
+    }))
     .await;
-    let guide_resp = recv_mcp_message(&mut reader).await;
+    let guide_resp = mcp.recv().await;
     assert_eq!(guide_resp["id"], json!(3));
     let guide_text = extract_mcp_text(&guide_resp);
     assert!(
@@ -1712,21 +1678,17 @@ async fn exercise_mcp_ndjson(env: &TestEnv, api_endpoint: &str) {
         "cnb_guide response should mention vscode, got:\n{guide_text}"
     );
 
-    // 5. tools/call -> `cnb_status`
-    send_ndjson(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {
-                "name": "cnb_status",
-                "arguments": { "cwd": path_str(&env.work_dir) }
-            }
-        }),
-    )
+    mcp.send_ndjson(&json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+            "name": "cnb_status",
+            "arguments": { "cwd": path_str(&env.work_dir) }
+        }
+    }))
     .await;
-    let status_resp = recv_mcp_message(&mut reader).await;
+    let status_resp = mcp.recv().await;
     assert_eq!(status_resp["id"], json!(4));
     let status_text = extract_mcp_text(&status_resp);
     assert!(
@@ -1734,24 +1696,20 @@ async fn exercise_mcp_ndjson(env: &TestEnv, api_endpoint: &str) {
         "cnb_status MCP tool should report authenticated account/host, got:\n{status_text}"
     );
 
-    // 6. tools/call -> `cnb_ws_list`
-    send_ndjson(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "tools/call",
-            "params": {
-                "name": "cnb_ws_list",
-                "arguments": {
-                    "repo": "acme/rocket",
-                    "cwd": path_str(&env.work_dir)
-                }
+    mcp.send_ndjson(&json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {
+            "name": "cnb_ws_list",
+            "arguments": {
+                "repo": "acme/rocket",
+                "cwd": path_str(&env.work_dir)
             }
-        }),
-    )
+        }
+    }))
     .await;
-    let ws_resp = recv_mcp_message(&mut reader).await;
+    let ws_resp = mcp.recv().await;
     assert_eq!(ws_resp["id"], json!(5));
     let ws_text = extract_mcp_text(&ws_resp);
     assert!(
@@ -1759,35 +1717,13 @@ async fn exercise_mcp_ndjson(env: &TestEnv, api_endpoint: &str) {
         "cnb_ws_list MCP tool should return workspace list containing cnb-ws-run-01, got:\n{ws_text}"
     );
 
-    drop(stdin);
-    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-    let _ = child.kill().await;
+    mcp.finish().await;
 }
 
 async fn exercise_mcp_content_length(env: &TestEnv, api_endpoint: &str) {
-    let mut child = tokio::process::Command::new(BIN)
-        .arg("mcp")
-        .current_dir(&env.work_dir)
-        .env("CNB_CONFIG_DIR", &env.config_dir)
-        .env("CNB_API_ENDPOINT", api_endpoint)
-        .env_remove("HTTP_PROXY")
-        .env_remove("http_proxy")
-        .env_remove("HTTPS_PROXY")
-        .env_remove("https_proxy")
-        .env_remove("ALL_PROXY")
-        .env_remove("all_proxy")
-        .env("NO_PROXY", "127.0.0.1,localhost")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn `cnb mcp` for Content-Length test");
+    let mut mcp = env.spawn_mcp(api_endpoint);
 
-    let mut stdin = child.stdin.take().expect("mcp stdin");
-    let stdout = child.stdout.take().expect("mcp stdout");
-    let mut reader = BufReader::new(stdout);
-
-    let payload = serde_json::to_string(&json!({
+    mcp.send_content_length(&json!({
         "jsonrpc": "2.0",
         "id": 10,
         "method": "initialize",
@@ -1797,83 +1733,17 @@ async fn exercise_mcp_content_length(env: &TestEnv, api_endpoint: &str) {
             "clientInfo": { "name": "lsp-framed-client", "version": "1.0" }
         }
     }))
-    .unwrap();
-    let frame = format!("Content-Length: {}\r\n\r\n{}", payload.len(), payload);
-    stdin
-        .write_all(frame.as_bytes())
-        .await
-        .expect("write Content-Length frame");
-    stdin.flush().await.expect("flush Content-Length frame");
+    .await;
 
-    let resp = recv_mcp_message(&mut reader).await;
+    let resp = mcp.recv().await;
     assert_eq!(resp["id"], json!(10));
     assert!(resp["result"]["serverInfo"].is_object());
 
-    drop(stdin);
-    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-    let _ = child.kill().await;
+    mcp.finish().await;
 }
 
 fn path_str(p: &Path) -> String {
     p.to_string_lossy().into_owned()
-}
-
-async fn send_ndjson(stdin: &mut tokio::process::ChildStdin, msg: &Value) {
-    let mut line = serde_json::to_string(msg).expect("serialize JSON-RPC");
-    line.push('\n');
-    stdin
-        .write_all(line.as_bytes())
-        .await
-        .expect("write JSON-RPC line");
-    stdin.flush().await.expect("flush JSON-RPC line");
-}
-
-async fn recv_mcp_message(reader: &mut BufReader<tokio::process::ChildStdout>) -> Value {
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let mut line = String::new();
-            let n = reader
-                .read_line(&mut line)
-                .await
-                .expect("read line from mcp stdout");
-            assert!(n > 0, "unexpected EOF on `cnb mcp` stdout");
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if trimmed.starts_with('{') {
-                return serde_json::from_str(trimmed)
-                    .unwrap_or_else(|e| panic!("invalid NDJSON from `cnb mcp` ({e}): {trimmed}"));
-            }
-            let lower = trimmed.to_ascii_lowercase();
-            if let Some(rest) = lower.strip_prefix("content-length:") {
-                let len: usize = rest
-                    .trim()
-                    .parse()
-                    .expect("valid Content-Length integer from `cnb mcp`");
-                loop {
-                    let mut hdr = String::new();
-                    let hn = reader.read_line(&mut hdr).await.expect("read header line");
-                    if hn == 0 || hdr == "\r\n" || hdr == "\n" {
-                        break;
-                    }
-                }
-                let mut buf = vec![0u8; len];
-                reader
-                    .read_exact(&mut buf)
-                    .await
-                    .expect("read Content-Length payload");
-                return serde_json::from_slice(&buf).unwrap_or_else(|e| {
-                    panic!(
-                        "invalid framed JSON from `cnb mcp` ({e}): {}",
-                        String::from_utf8_lossy(&buf)
-                    )
-                });
-            }
-        }
-    })
-    .await
-    .expect("timed out waiting for JSON-RPC response from `cnb mcp`")
 }
 
 fn extract_mcp_text(resp: &Value) -> String {
@@ -1891,18 +1761,12 @@ fn extract_mcp_text(resp: &Value) -> String {
         .join("\n")
 }
 
-// ---------------------------------------------------------------------------
-// 6. Logged-out offline modes, 15+ IDE launchers, top-level shortcuts,
-//    NPC observability & AI build token audit E2E
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_logged_out_modes_ide_launchers_labels_npc_obs_and_ai_audit() {
     let server = MockCnbServer::start().await;
     let env = TestEnv::new();
     let ep = server.base_url();
 
-    // 6a. Logged-out offline commands (`ws profile`, `ws up --dry-run`) work with ZERO credentials!
     env.run_ok(
         &ep,
         &[
@@ -1936,7 +1800,6 @@ async fn e2e_logged_out_modes_ide_launchers_labels_npc_obs_and_ai_audit() {
         dry_yaml.stdout
     );
 
-    // 6b. Now seed credentials and verify `ws view`, `ws open`, `ws code`, `ws stop`
     env.seed_multihost_tokens();
 
     let view_json = env
@@ -2007,7 +1870,6 @@ async fn e2e_logged_out_modes_ide_launchers_labels_npc_obs_and_ai_audit() {
             .is_some()
     );
 
-    // 6c. Top-level `cnb label` shortcut, `cnb npc search`/`prs`, and `cnb ai audit`
     let labels = env
         .run_ok(&ep, &["label", "list", "-R", "acme/rocket", "--json"])
         .stdout_json();

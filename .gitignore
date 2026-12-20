@@ -1,7 +1,17 @@
 /target
 /dist
+/result
+/result-*
 **/*.rs.bk
 *.pdb
+
+# devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+.mcp.json
+.agents/plugins/devenv
+.pre-commit-config.yaml
 
 # local state
 .env

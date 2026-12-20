@@ -1,0 +1,30 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true
+doc-valid-idents = [
+    "CNB",
+    "GitHub",
+    "GitLab",
+    "OpenAPI",
+    "OAuth2",
+    "RFC3339",
+    "RFC8628",
+    "CLI",
+    "JSON",
+    "YAML",
+    "NDJSON",
+    "MCP",
+    "LSP",
+    "URL",
+    "HTTP",
+    "HTTPS",
+    "SSH",
+    "IDE",
+    "NPC",
+    "GPU",
+    "CPU",
+    "AI",
+    "UTC",
+    "Base64",
+    "..",
+]
