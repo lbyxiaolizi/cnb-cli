@@ -80,6 +80,7 @@ const KEYS: &[&str] = &[
     "git_protocol",
     "editor",
     "pager",
+    "format",
     "no_color",
 ];
 
@@ -119,7 +120,7 @@ fn unset(args: &UnsetArgs, cfg: &Config) -> Result<()> {
     let mut cfg = cfg.clone();
     match args.key.as_str() {
         "host" => cfg.host = config::DEFAULT_HOST.to_string(),
-        "browser" | "editor" | "pager" => clear(&mut cfg, &args.key),
+        "browser" | "editor" | "pager" | "format" => clear(&mut cfg, &args.key),
         "git_protocol" => cfg.git_protocol = "https".to_string(),
         "no_color" => cfg.no_color = false,
         other => {
@@ -165,6 +166,7 @@ fn path() -> Result<()> {
 fn origin_of(key: &str) -> &'static str {
     match key {
         "host" if env::var("CNB_HOST").is_ok() => "env:CNB_HOST",
+        "format" if env::var("CNB_FORMAT").is_ok() => "env:CNB_FORMAT",
         _ => "config",
     }
 }
@@ -176,6 +178,7 @@ fn lookup(cfg: &Config, key: &str) -> Result<Option<String>> {
         "git_protocol" => Some(cfg.git_protocol.clone()),
         "editor" => cfg.editor.clone(),
         "pager" => cfg.pager.clone(),
+        "format" => cfg.format.clone(),
         "no_color" => Some(cfg.no_color.to_string()),
         other => cfg.extra.get(other).map(json_value_to_string),
     };
@@ -209,6 +212,13 @@ fn apply(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
         }
         "editor" => cfg.editor = Some(value.to_string()),
         "pager" => cfg.pager = Some(value.to_string()),
+        "format" => {
+            let parsed = config::parse_output_format(value)?;
+            cfg.format = Some(match parsed {
+                crate::output::Format::Table => "table".to_string(),
+                crate::output::Format::Json => "json".to_string(),
+            });
+        }
         "no_color" => {
             cfg.no_color = parse_bool(value)?;
         }
@@ -226,6 +236,7 @@ fn clear(cfg: &mut Config, key: &str) {
         "browser" => cfg.browser = None,
         "editor" => cfg.editor = None,
         "pager" => cfg.pager = None,
+        "format" => cfg.format = None,
         _ => {}
     }
 }
@@ -279,6 +290,12 @@ mod tests {
         apply(&mut c, "no_color", "off").unwrap();
         assert!(!c.no_color);
         assert!(apply(&mut c, "no_color", "maybe").is_err());
+
+        apply(&mut c, "format", "JSON").unwrap();
+        assert_eq!(c.format.as_deref(), Some("json"));
+        apply(&mut c, "format", "table").unwrap();
+        assert_eq!(c.format.as_deref(), Some("table"));
+        assert!(apply(&mut c, "format", "yaml").is_err());
     }
 
     #[test]

@@ -2,10 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::io::{self, Write};
+use std::path::Path;
 use std::time::Duration;
+use std::{fs, str};
 
 use clap::{Args, ValueEnum};
-use reqwest::header::HeaderMap;
+use reqwest::header::{CONTENT_TYPE, HeaderMap};
 use reqwest::{StatusCode, Version};
 use serde_json::{Map, Value};
 
@@ -17,7 +20,7 @@ use crate::output::{self, Template};
 
 #[derive(Debug, Args)]
 pub struct ApiArgs {
-    /// The endpoint path, e.g. `user` or `repos/OWNER/REPO/-/pulls`
+    /// The endpoint path, e.g. user, OWNER/REPO/-/pulls, or /{repo}/-/pulls
     #[arg(value_name = "ENDPOINT")]
     pub endpoint: String,
 
@@ -38,7 +41,7 @@ pub struct ApiArgs {
     pub header: Vec<String>,
 
     /// Add a querystring parameter
-    #[arg(short = 'q', long, value_name = "KEY=VALUE")]
+    #[arg(short = 'Q', long, value_name = "KEY=VALUE")]
     pub query: Vec<String>,
 
     /// Number of items to fetch with pagination
@@ -58,12 +61,16 @@ pub struct ApiArgs {
     pub json: Option<Vec<String>>,
 
     /// Filter JSON output using a jq expression
-    #[arg(long, value_name = "EXPR")]
+    #[arg(short = 'q', long, value_name = "EXPR")]
     pub jq: Option<String>,
 
     /// Format output using a Go template
     #[arg(short = 't', long)]
     pub template: Option<String>,
+
+    /// Write the response body to a file ("-" for stdout)
+    #[arg(short = 'o', long, value_name = "FILE")]
+    pub output: Option<String>,
 
     /// Include HTTP response status line and headers in the output
     #[arg(short = 'i', long)]
@@ -118,6 +125,16 @@ pub fn normalize_endpoint(input: &str) -> String {
     format!("/{}", s.trim_start_matches('/'))
 }
 
+/// Expand repo-relative `/-/` prefixes and `{repo}` placeholders
+pub fn expand_endpoint_repo(normalized: &str, repo_slug: &str) -> String {
+    let expanded = if normalized.starts_with("/-/") {
+        format!("/{repo_slug}{normalized}")
+    } else {
+        normalized.to_string()
+    };
+    expanded.replace("{repo}", repo_slug)
+}
+
 /// Parse `KEY<separator>VALUE` items into an ordered map.
 pub fn parse_key_values(items: &[String], separator: char) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
@@ -157,7 +174,13 @@ pub fn build_body(fields: &[String], raw_fields: &[String]) -> Result<Option<Val
 }
 
 pub async fn run(args: &ApiArgs, ctx: &Context) -> Result<()> {
-    let path = normalize_endpoint(&args.endpoint);
+    let normalized = normalize_endpoint(&args.endpoint);
+    let path = if normalized.starts_with("/-/") || normalized.contains("{repo}") {
+        let repo = ctx.repo_with_env(None).await?;
+        expand_endpoint_repo(&normalized, &repo.slug())
+    } else {
+        normalized
+    };
     let query: Vec<(String, String)> = parse_key_values(&args.query, '=')?.into_iter().collect();
     let headers = parse_key_values(&args.header, ':')?;
     let body = build_body(&args.field, &args.raw_field)?;
@@ -169,8 +192,8 @@ pub async fn run(args: &ApiArgs, ctx: &Context) -> Result<()> {
             let mut paged_query = query.clone();
             paged_query.push(("page".to_string(), page.to_string()));
             paged_query.push(("page_size".to_string(), "100".to_string()));
-            let page_value =
-                request(&path, args, ctx, &paged_query, &headers, body.as_ref()).await?;
+            let raw = request_raw(&path, args, ctx, &paged_query, &headers, body.as_ref()).await?;
+            let page_value = decode_json_bytes(&raw.bytes, &path)?;
             let items = match page_value {
                 Value::Array(items) => items,
                 other => vec![other],
@@ -192,21 +215,70 @@ pub async fn run(args: &ApiArgs, ctx: &Context) -> Result<()> {
             }
         }
 
-        return print_value(ctx, args, &Value::Array(all));
+        return emit_json_value(ctx, args, &Value::Array(all));
     }
 
-    let value = request(&path, args, ctx, &query, &headers, body.as_ref()).await?;
-    print_value(ctx, args, &value)
+    let raw = request_raw(&path, args, ctx, &query, &headers, body.as_ref()).await?;
+    if args.silent {
+        return Ok(());
+    }
+
+    let wants_json_transform = args.json.is_some()
+        || args.jq.is_some()
+        || ctx.out.jq().is_some()
+        || args.template.is_some();
+
+    if let Some(dest) = args.output.as_deref().filter(|p| *p != "-")
+        && !wants_json_transform
+    {
+        write_output_file(dest, &raw.bytes)?;
+        ctx.out
+            .note(format!("saved {} bytes to {dest}", raw.bytes.len()));
+        return Ok(());
+    }
+
+    if wants_json_transform {
+        let value = decode_json_bytes(&raw.bytes, &path)?;
+        return emit_json_value(ctx, args, &value);
+    }
+
+    if raw.bytes.is_empty() {
+        return Ok(());
+    }
+    if is_json_content_type(raw.content_type.as_deref())
+        && let Ok(value) = serde_json::from_slice::<Value>(&raw.bytes)
+    {
+        return emit_json_value(ctx, args, &value);
+    }
+
+    if !is_binary_payload(&raw.bytes, raw.content_type.as_deref())
+        || args.output.as_deref() == Some("-")
+        || !ctx.out.is_tty()
+    {
+        return write_stdout(&raw.bytes);
+    }
+
+    Err(Error::Usage {
+        message: format!(
+            "refusing to write binary response ({} bytes) to terminal; pass `-o <FILE>` or redirect stdout",
+            raw.bytes.len()
+        ),
+    })
 }
 
-async fn request(
+struct RawResponse {
+    bytes: Vec<u8>,
+    content_type: Option<String>,
+}
+
+async fn request_raw(
     path: &str,
     args: &ApiArgs,
     ctx: &Context,
     query: &[(String, String)],
     headers: &BTreeMap<String, String>,
     body: Option<&Value>,
-) -> Result<Value> {
+) -> Result<RawResponse> {
     let method = args.method.as_str();
     let url = ctx.client.url(path);
     let mut req = ctx
@@ -221,24 +293,86 @@ async fn request(
 
     let response = req.send().await.map_err(map_request_error)?;
     let status = response.status();
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     if args.include {
         print!(
             "{}",
             format_include_headers(response.version(), status, response.headers())
         );
     }
-    let text = response.text().await.map_err(map_request_error)?;
+    let bytes = response.bytes().await.map_err(map_request_error)?.to_vec();
 
     if !status.is_success() {
-        return Err(client::error_from_body(status.as_u16(), &text, Some(url)));
-    }
-    if args.silent || text.trim().is_empty() {
-        return Ok(Value::Null);
+        return Err(client::error_from_body(
+            status.as_u16(),
+            &String::from_utf8_lossy(&bytes),
+            Some(url),
+        ));
     }
 
-    serde_json::from_str(&text).map_err(|e| Error::Decode {
+    Ok(RawResponse {
+        bytes,
+        content_type,
+    })
+}
+
+fn decode_json_bytes(bytes: &[u8], path: &str) -> Result<Value> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(bytes).map_err(|e| Error::Decode {
         what: format!("response from {path}"),
-        message: format!("{e} (not JSON: {})", util::truncate(&text, 120)),
+        message: format!(
+            "{e} (not JSON: {})",
+            util::truncate(&String::from_utf8_lossy(bytes), 120)
+        ),
+    })
+}
+
+fn is_json_content_type(content_type: Option<&str>) -> bool {
+    content_type.is_none_or(|ct| ct.to_ascii_lowercase().contains("json"))
+}
+
+fn is_binary_payload(bytes: &[u8], content_type: Option<&str>) -> bool {
+    if bytes.contains(&0) || str::from_utf8(bytes).is_err() {
+        return true;
+    }
+    let Some(ct) = content_type.map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    ct.starts_with("image/")
+        || ct.starts_with("audio/")
+        || ct.starts_with("video/")
+        || ct.starts_with("font/")
+        || ["octet-stream", "zip", "gzip", "tar", "pdf", "wasm"]
+            .iter()
+            .any(|needle| ct.contains(needle))
+}
+
+fn write_output_file(dest: &str, bytes: &[u8]) -> Result<()> {
+    let target = Path::new(dest);
+    if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|source| Error::Io {
+            message: format!("could not create directory {}", parent.display()),
+            source,
+        })?;
+    }
+    fs::write(target, bytes).map_err(|source| Error::Io {
+        message: format!("could not write {dest}"),
+        source,
+    })
+}
+
+fn write_stdout(bytes: &[u8]) -> Result<()> {
+    let stdout = io::stdout();
+    let mut lock = stdout.lock();
+    lock.write_all(bytes).map_err(|source| Error::Io {
+        message: "could not write response body".into(),
+        source,
     })
 }
 
@@ -271,7 +405,7 @@ fn map_request_error(e: impl Display) -> Error {
     }
 }
 
-fn print_value(ctx: &Context, args: &ApiArgs, value: &Value) -> Result<()> {
+fn emit_json_value(ctx: &Context, args: &ApiArgs, value: &Value) -> Result<()> {
     if args.silent {
         return Ok(());
     }
@@ -281,21 +415,36 @@ fn print_value(ctx: &Context, args: &ApiArgs, value: &Value) -> Result<()> {
     } else {
         output::project_fields(value, fields)?
     };
-    if let Some(template) = &args.template {
-        let rendered = Template::new(template)
+    let rendered = if let Some(template) = &args.template {
+        Template::new(template)
             .with_color(ctx.out.color())
-            .render(&projected)?;
+            .render(&projected)?
+    } else if let Some(expr) = args.jq.as_deref().or_else(|| ctx.out.jq()) {
+        output::eval_jq(expr, &projected)?
+    } else if ctx.out.is_tty() {
+        serde_json::to_string_pretty(&projected)?
+    } else {
+        serde_json::to_string(&projected)?
+    };
+    if rendered.is_empty() && args.template.is_none() {
+        return Ok(());
+    }
+    if let Some(dest) = args.output.as_deref().filter(|p| *p != "-") {
+        let content = if rendered.ends_with('\n') {
+            rendered
+        } else {
+            format!("{rendered}\n")
+        };
+        write_output_file(dest, content.as_bytes())?;
+        ctx.out
+            .note(format!("saved {} bytes to {dest}", content.len()));
+        return Ok(());
+    }
+    if rendered.ends_with('\n') {
+        print!("{rendered}");
+    } else {
         println!("{rendered}");
-        return Ok(());
     }
-    if let Some(expr) = args.jq.as_deref().or_else(|| ctx.out.jq()) {
-        let filtered = output::eval_jq(expr, &projected)?;
-        if !filtered.is_empty() {
-            println!("{filtered}");
-        }
-        return Ok(());
-    }
-    println!("{}", serde_json::to_string_pretty(&projected)?);
 
     Ok(())
 }
@@ -303,7 +452,7 @@ fn print_value(ctx: &Context, args: &ApiArgs, value: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
-    use reqwest::header::{CONTENT_TYPE, HeaderValue};
+    use reqwest::header::HeaderValue;
 
     use super::*;
 
@@ -313,10 +462,36 @@ mod tests {
         assert_eq!(normalize_endpoint("/user"), "/user");
         assert_eq!(normalize_endpoint("https://api.cnb.cool/user"), "/user");
         assert_eq!(
-            normalize_endpoint("api.cnb.cool/repos/cnb/cnb-cli/-/pulls"),
-            "/repos/cnb/cnb-cli/-/pulls"
+            normalize_endpoint("api.cnb.cool/cnb/cnb-cli/-/pulls"),
+            "/cnb/cnb-cli/-/pulls"
         );
         assert_eq!(normalize_endpoint("  /user  "), "/user");
+    }
+
+    #[test]
+    fn endpoint_repo_expansion_handles_relative_and_placeholder_paths() {
+        assert_eq!(
+            expand_endpoint_repo("/-/imgs/issues/1/a.png", "acme/rocket"),
+            "/acme/rocket/-/imgs/issues/1/a.png"
+        );
+        assert_eq!(
+            expand_endpoint_repo("/{repo}/-/pulls", "acme/rocket"),
+            "/acme/rocket/-/pulls"
+        );
+        assert_eq!(expand_endpoint_repo("/user", "acme/rocket"), "/user");
+    }
+
+    #[test]
+    fn binary_and_json_content_type_detection() {
+        assert!(is_json_content_type(None));
+        assert!(is_json_content_type(Some("application/vnd.cnb.api+json")));
+        assert!(!is_json_content_type(Some("text/plain; charset=utf-8")));
+        assert!(is_binary_payload(
+            b"\x89PNG\r\n\x1a\n\x00",
+            Some("image/png")
+        ));
+        assert!(is_binary_payload(b"raw", Some("application/octet-stream")));
+        assert!(!is_binary_payload(b"hello\n", Some("text/plain")));
     }
 
     #[test]
@@ -368,18 +543,29 @@ mod tests {
     }
 
     #[test]
-    fn api_args_support_long_jq_without_colliding_with_short_query() {
+    fn api_args_bind_short_q_to_jq_and_capital_q_to_query() {
         #[derive(Debug, Parser)]
         struct Wrapper {
             #[command(flatten)]
             args: ApiArgs,
         }
 
-        let w = Wrapper::try_parse_from(["api", "user", "-q", "page=1", "--jq", ".username", "-i"])
-            .unwrap();
+        let w = Wrapper::try_parse_from([
+            "api",
+            "user",
+            "-Q",
+            "page=1",
+            "-q",
+            ".username",
+            "-o",
+            "out.bin",
+            "-i",
+        ])
+        .unwrap();
         assert_eq!(w.args.endpoint, "user");
         assert_eq!(w.args.query, vec!["page=1".to_string()]);
         assert_eq!(w.args.jq.as_deref(), Some(".username"));
+        assert_eq!(w.args.output.as_deref(), Some("out.bin"));
         assert!(w.args.include);
     }
 }

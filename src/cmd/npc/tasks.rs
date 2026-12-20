@@ -4,11 +4,10 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::args::NpcRunArgs;
-use crate::api::model::{BuildStage, BuildStatus, StartBuild};
-use crate::cmd::run::{self, StageLog};
+use crate::api::model::{BuildStatus, StartBuild};
+use crate::cmd::run::{self, LogOptions, StageLog};
 use crate::cmd::util;
 use crate::config::Config;
 use crate::context::Context;
@@ -200,54 +199,19 @@ async fn watch_and_collect_logs(
         tokio::time::sleep(Duration::from_secs(interval)).await;
     };
 
-    let pipelines = run::parse_pipelines(final_status.pipelines_status.as_ref());
-    let mut stages = Vec::new();
-
-    for pipeline in &pipelines {
-        let p_key = super::clean_opt(pipeline.id.as_deref())
-            .or_else(|| super::clean_opt(pipeline.name.as_deref()))
-            .unwrap_or_default();
-        if p_key.is_empty() {
-            continue;
-        }
-        let p_display = super::clean_opt(pipeline.name.as_deref()).unwrap_or_else(|| p_key.clone());
-
-        for stage in &pipeline.stages {
-            let s_key = super::clean_opt(stage.id.as_deref())
-                .or_else(|| super::clean_opt(stage.name.as_deref()))
-                .unwrap_or_default();
-            if s_key.is_empty() {
-                continue;
-            }
-            let s_display =
-                super::clean_opt(stage.name.as_deref()).unwrap_or_else(|| s_key.clone());
-            let stage_path = ctx.repo_path(repo, &format!("build/logs/stage/{sn}/{p_key}/{s_key}"));
-            let Ok(detail) = ctx.client.get::<BuildStage>(&stage_path, &[]).await else {
-                continue;
-            };
-            let st = run::normalize_status(
-                detail
-                    .status
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .or(stage.status.as_deref()),
-            );
-            let mut log = join_stage_lines(&detail);
-            if let Some(err) = super::clean_opt(detail.error.as_deref()) {
-                if !log.is_empty() && !log.ends_with('\n') {
-                    log.push('\n');
-                }
-                log.push_str(&err);
-                log.push('\n');
-            }
-            stages.push(StageLog {
-                pipeline: p_display.clone(),
-                stage: s_display,
-                status: st,
-                log,
-            });
-        }
-    }
+    let summary = run::summarize(sn, &final_status);
+    let stages = run::collect_run_logs(
+        ctx,
+        repo,
+        sn,
+        &summary,
+        &LogOptions {
+            allow_fallback: true,
+            ignore_missing_stages: true,
+            ..LogOptions::default()
+        },
+    )
+    .await?;
 
     Ok((overall, stages))
 }
@@ -323,28 +287,6 @@ fn describe_target(req: &StartNpcReq) -> String {
         return format!(" on {branch}");
     }
     String::new()
-}
-
-fn join_stage_lines(detail: &BuildStage) -> String {
-    let mut lines = Vec::with_capacity(detail.content.len());
-    for entry in &detail.content {
-        match entry {
-            Value::String(s) => lines.push(s.clone()),
-            Value::Object(map) => {
-                if let Some(Value::String(s)) = map.get("content").or_else(|| map.get("text")) {
-                    lines.push(s.clone());
-                } else {
-                    lines.push(entry.to_string());
-                }
-            }
-            other => lines.push(other.to_string()),
-        }
-    }
-    let mut out = lines.join("\n");
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    out
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use std::{env, fs};
 
+use base64::Engine;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -28,6 +29,7 @@ const BASE_ENV_REMOVALS: &[&str] = &[
     "CNB_TOKEN_FOR_CODEBUDDY",
     "CNB_HOST",
     "CNB_REPO_SLUG",
+    "CNB_FORMAT",
     "HTTP_PROXY",
     "http_proxy",
     "HTTPS_PROXY",
@@ -63,7 +65,7 @@ struct MockResponse {
     reason: &'static str,
     content_type: &'static str,
     extra_headers: Vec<(String, String)>,
-    body: String,
+    body: Vec<u8>,
 }
 
 impl MockResponse {
@@ -73,7 +75,37 @@ impl MockResponse {
             reason: status_reason(status),
             content_type: "application/json",
             extra_headers: vec![("X-Cnb-Request-Id".to_string(), "req-e2e-001".to_string())],
-            body: serde_json::to_string(payload).unwrap(),
+            body: serde_json::to_vec(payload).unwrap(),
+        }
+    }
+
+    fn text(status: u16, body: &str) -> Self {
+        Self {
+            status,
+            reason: status_reason(status),
+            content_type: "text/plain; charset=utf-8",
+            extra_headers: Vec::new(),
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    fn bytes(status: u16, content_type: &'static str, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            reason: status_reason(status),
+            content_type,
+            extra_headers: Vec::new(),
+            body,
+        }
+    }
+
+    fn redirect(location: &str) -> Self {
+        Self {
+            status: 302,
+            reason: status_reason(302),
+            content_type: "text/plain",
+            extra_headers: vec![("Location".to_string(), location.to_string())],
+            body: Vec::new(),
         }
     }
 
@@ -83,7 +115,7 @@ impl MockResponse {
             reason: "OK",
             content_type: "text/event-stream",
             extra_headers: vec![("X-Cnb-Request-Id".to_string(), "req-e2e-sse".to_string())],
-            body,
+            body: body.into_bytes(),
         }
     }
 }
@@ -93,6 +125,7 @@ fn status_reason(code: u16) -> &'static str {
         200 => "OK",
         201 => "Created",
         204 => "No Content",
+        302 => "Found",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -218,7 +251,7 @@ async fn handle_connection(
 
     let resp = route_request(&recorded, server_addr);
     let mut stream = reader.into_inner();
-    let body_raw = resp.body.as_bytes();
+    let body_raw = resp.body.as_slice();
 
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
@@ -401,6 +434,92 @@ fn route_request(req: &RecordedRequest, server_addr: SocketAddr) -> MockResponse
             ]),
         ),
         ("GET", "/acme/rocket/-/issues/42/comments") => MockResponse::json(200, &json!([])),
+
+        ("GET", "/acme/rocket/-/pulls/7/commit-statuses") => MockResponse::json(
+            200,
+            &json!({
+                "sha": "deadbeef1234",
+                "state": "error",
+                "statuses": [
+                    {
+                        "context": "cnb/pull_request/lint",
+                        "state": "success",
+                        "description": "passed",
+                        "target_url": "https://cnb.cool/acme/rocket/-/build/logs/cnb-ok-500"
+                    },
+                    {
+                        "context": "cnb/pull_request/ci",
+                        "state": "error",
+                        "description": "failed",
+                        "target_url": "https://cnb.cool/acme/rocket/-/build/logs/cnb-fail-501"
+                    }
+                ]
+            }),
+        ),
+        ("GET", "/acme/rocket/-/build/status/cnb-fail-501") => MockResponse::json(
+            200,
+            &json!({
+                "status": "error",
+                "pipelinesStatus": {
+                    "pipe-compile": {
+                        "id": "pipe-compile",
+                        "name": "compile",
+                        "status": "error",
+                        "duration": 2400,
+                        "stages": [
+                            { "id": "stage-ok", "name": "fmt", "status": "success", "duration": 600 },
+                            { "id": "stage-compile", "name": "build", "status": "error", "duration": 1800 }
+                        ]
+                    },
+                    "pipe-empty": {
+                        "id": "pipe-empty",
+                        "name": "fallback",
+                        "status": "error",
+                        "duration": 900,
+                        "stages": [
+                            { "id": "stage-empty", "name": "check", "status": "error", "duration": 900 }
+                        ]
+                    }
+                }
+            }),
+        ),
+        ("GET", "/acme/rocket/-/build/logs/stage/cnb-fail-501/pipe-compile/stage-compile") => {
+            MockResponse::json(
+                200,
+                &json!({
+                    "status": "error",
+                    "duration": 1800,
+                    "content": ["error[E0425]: cannot find value"]
+                }),
+            )
+        }
+        ("GET", "/acme/rocket/-/build/logs/stage/cnb-fail-501/pipe-empty/stage-empty") => {
+            MockResponse::json(
+                200,
+                &json!({
+                    "status": "error",
+                    "duration": 900,
+                    "content": []
+                }),
+            )
+        }
+        ("GET", "/acme/rocket/-/build/logs/pipe-empty") => MockResponse::json(
+            200,
+            &json!({
+                "data": base64::engine::general_purpose::STANDARD.encode("fallback full pipeline log line\n")
+            }),
+        ),
+        ("GET", "/acme/rocket/-/git/raw/HEAD/README.md") => {
+            MockResponse::text(200, "plain readme text\n")
+        }
+        ("GET", "/acme/rocket/-/imgs/issues/1/uuid/arch.png") => {
+            MockResponse::redirect(&format!("http://{server_addr}/mock-cos/arch.png"))
+        }
+        ("GET", "/mock-cos/arch.png") => MockResponse::bytes(
+            200,
+            "image/png",
+            b"\x89PNG\r\n\x1a\n\x00\x01\x02\xff".to_vec(),
+        ),
 
         ("GET", "/workspace/list") => workspace_list_response(req),
         ("POST", "/acme/rocket/-/workspace/start") => MockResponse::json(
@@ -1907,4 +2026,153 @@ async fn e2e_logged_out_modes_ide_launchers_labels_npc_obs_and_ai_audit() {
         audit_str.contains("deepseek-chat") && audit_str.contains("1550"),
         "expected deepseek-chat token usage in `cnb ai audit --json`, got:\n{audit_str}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e2e_ci_diagnostics_api_raw_binary_and_token_efficient_output() {
+    let server = MockCnbServer::start().await;
+    let env = TestEnv::new();
+    env.seed_multihost_tokens();
+    let ep = server.base_url();
+
+    server.clear_requests().await;
+    let failed_logs = env.run_ok(
+        &ep,
+        &[
+            "run",
+            "logs",
+            "cnb-fail-501",
+            "-R",
+            "acme/rocket",
+            "--failed",
+        ],
+    );
+    assert!(
+        failed_logs
+            .stdout
+            .contains("error[E0425]: cannot find value"),
+        "expected compile failure log, got:\n{}",
+        failed_logs.stdout
+    );
+    assert!(
+        failed_logs
+            .stdout
+            .contains("fallback full pipeline log line"),
+        "expected base64-decoded fallback log, got:\n{}",
+        failed_logs.stdout
+    );
+    assert!(
+        !server
+            .requests()
+            .await
+            .iter()
+            .any(|r| r.path.contains("stage-ok")),
+        "passing stage log endpoint must not be requested under `--failed`"
+    );
+
+    let view_json = env
+        .run_ok(
+            &ep,
+            &[
+                "run",
+                "view",
+                "cnb-fail-501",
+                "-R",
+                "acme/rocket",
+                "--log-failed",
+                "--json",
+            ],
+        )
+        .stdout_json();
+    assert!(view_json["pipelines"].is_array());
+    assert_eq!(view_json["logs"].as_array().unwrap().len(), 2);
+    assert!(view_json.get("raw_pipelines").is_none());
+
+    let pr_checks_text = env.run_ok(
+        &ep,
+        &["pr", "checks", "7", "-R", "acme/rocket", "--log-failed"],
+    );
+    assert!(pr_checks_text.stdout.contains("cnb-fail-501"));
+    assert!(
+        pr_checks_text
+            .stdout
+            .contains("error[E0425]: cannot find value")
+    );
+    assert!(
+        pr_checks_text
+            .stdout
+            .contains("fallback full pipeline log line")
+    );
+
+    let pr_checks_json = env
+        .run_ok(
+            &ep,
+            &[
+                "pr",
+                "checks",
+                "7",
+                "-R",
+                "acme/rocket",
+                "--log-failed",
+                "--json",
+            ],
+        )
+        .stdout_json();
+    assert_eq!(pr_checks_json["statuses"][1]["sn"], json!("cnb-fail-501"));
+    assert_eq!(pr_checks_json["failed_runs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        pr_checks_json["failed_runs"][0]["sn"],
+        json!("cnb-fail-501")
+    );
+    assert!(
+        !pr_checks_json["failed_runs"][0]["logs"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    server.clear_requests().await;
+    let api_jq = env.run_ok(&ep, &["api", "/user", "-Q", "a=1", "-q", ".username"]);
+    assert_eq!(api_jq.stdout.trim(), "octocat");
+    let user_req = server.last_request("GET", "/user").await.unwrap();
+    assert_eq!(user_req.query.get("a").map(String::as_str), Some("1"));
+
+    let api_raw = env.run_ok(&ep, &["api", "/{repo}/-/git/raw/HEAD/README.md"]);
+    assert_eq!(api_raw.stdout, "plain readme text\n");
+
+    let img_path = env.root.join("arch.png");
+    let img_str = path_str(&img_path);
+    env.run_ok(
+        &ep,
+        &["api", "/-/imgs/issues/1/uuid/arch.png", "-o", &img_str],
+    );
+    assert_eq!(
+        fs::read(&img_path).unwrap(),
+        b"\x89PNG\r\n\x1a\n\x00\x01\x02\xff"
+    );
+
+    let tsv = env.run_ok(&ep, &["issue", "list", "-R", "acme/rocket"]);
+    assert!(
+        tsv.stdout.contains('\t'),
+        "expected TSV output:\n{}",
+        tsv.stdout
+    );
+    assert!(!tsv.stdout.contains('┌') && !tsv.stdout.contains('│'));
+
+    let json_env_out = env
+        .cmd(&ep)
+        .env("CNB_FORMAT", "json")
+        .args(["issue", "list", "-R", "acme/rocket"])
+        .output()
+        .unwrap();
+    let json_env_res = CmdResult::from_output(&["issue", "list"], json_env_out);
+    assert!(json_env_res.success(), "stderr: {}", json_env_res.stderr);
+    let compact = json_env_res.stdout.trim();
+    assert!(
+        !compact.contains('\n'),
+        "expected compact single-line JSON:\n{compact}"
+    );
+    let issues_val: Value = serde_json::from_str(compact).unwrap();
+    assert_eq!(issues_val.as_array().unwrap().len(), 2);
+    assert!(issues_val[0].get("closed_at").is_none());
 }

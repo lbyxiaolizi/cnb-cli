@@ -36,6 +36,7 @@ pub enum Format {
 pub struct Output {
     format: Format,
     color: bool,
+    tty: bool,
     pager: Option<String>,
     jq: Option<String>,
 }
@@ -45,6 +46,7 @@ impl Output {
         Self {
             format,
             color,
+            tty: io::stdout().is_terminal(),
             pager,
             jq: None,
         }
@@ -60,6 +62,10 @@ impl Output {
 
     pub fn is_json(&self) -> bool {
         self.format == Format::Json
+    }
+
+    pub fn is_tty(&self) -> bool {
+        self.tty
     }
 
     pub fn color(&self) -> bool {
@@ -84,7 +90,11 @@ impl Output {
             }
             return Ok(());
         }
-        println!("{}", serde_json::to_string_pretty(&projected)?);
+        if self.tty {
+            println!("{}", serde_json::to_string_pretty(&projected)?);
+        } else {
+            println!("{}", serde_json::to_string(&projected)?);
+        }
         Ok(())
     }
 
@@ -94,10 +104,12 @@ impl Output {
             return;
         }
         let mut tbl = Table::new();
-        tbl.load_style(UTF8_FULL)
-            .set_content_arrangement(ContentArrangement::Dynamic);
+        if self.tty {
+            tbl.load_style(UTF8_FULL)
+                .set_content_arrangement(ContentArrangement::Dynamic);
+        }
         build(&mut tbl);
-        table::print_table(&tbl);
+        table::print_table(&tbl, self.tty);
     }
 
     /// Print a plain line in table mode only.

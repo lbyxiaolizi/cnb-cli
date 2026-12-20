@@ -1,9 +1,9 @@
 //! Table cell styling and printing helpers backed by `comfy-table`.
 
 use std::fmt::Display;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 
-use comfy_table::{Cell, CellAlignment, Color, Table};
+use comfy_table::{Cell, CellAlignment, Color, Row, Table};
 
 /// Color mapping for states shared across PRs, issues, pipelines, and workspaces.
 pub fn state_color(state: &str) -> Color {
@@ -37,9 +37,46 @@ pub fn num_cell(value: impl Display) -> Cell {
     Cell::new(value.to_string()).set_alignment(CellAlignment::Right)
 }
 
-pub(crate) fn print_table(table: &Table) {
-    let text = table.to_string();
-    if !io::stdout().is_terminal() {
+fn sanitize_tsv_cell(raw: &str) -> String {
+    let collapsed: String = raw
+        .chars()
+        .map(|c| match c {
+            '\t' | '\r' | '\n' => ' ',
+            other => other,
+        })
+        .collect();
+    collapsed.trim_end().to_string()
+}
+
+fn format_tsv_row(row: &Row) -> String {
+    row.cell_iter()
+        .map(|cell| sanitize_tsv_cell(&cell.content()))
+        .collect::<Vec<_>>()
+        .join("\t")
+}
+
+/// Render a table as header + tab-separated rows without box borders
+pub fn format_tsv(table: &Table) -> String {
+    let mut lines = Vec::new();
+    if let Some(header) = table.header() {
+        lines.push(format_tsv_row(header));
+    }
+    for row in table.row_iter() {
+        lines.push(format_tsv_row(row));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn print_table(table: &Table, tty: bool) {
+    let text = if tty {
+        table.to_string()
+    } else {
+        format_tsv(table)
+    };
+    if text.is_empty() {
+        return;
+    }
+    if !tty {
         println!("{text}");
         return;
     }
@@ -58,5 +95,13 @@ mod tests {
         assert_eq!(state_color("running"), Color::Green);
         assert_eq!(state_color("failure"), Color::Red);
         assert_eq!(state_color("weird"), Color::Reset);
+    }
+
+    #[test]
+    fn format_tsv_emits_tabs_without_borders_and_collapses_whitespace() {
+        let mut table = Table::new();
+        table.set_header(vec!["ID", "TITLE"]);
+        table.add_row(vec!["1", "line one\nline two\trest  "]);
+        assert_eq!(format_tsv(&table), "ID\tTITLE\n1\tline one line two rest");
     }
 }

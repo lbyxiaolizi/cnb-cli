@@ -24,7 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use self::args::{RunArgs, RunCommand};
-pub use self::logs::{RunLogs, StageLog};
+pub use self::logs::{LogOptions, RunLogs, StageLog, collect_run_logs, format_stage_logs};
+pub use self::query::render_summary_tables;
 use crate::api::model::BuildStatus;
 use crate::cli::OutputArgs;
 use crate::cmd::util;
@@ -63,9 +64,13 @@ pub async fn run(args: &RunArgs, ctx: &Context) -> Result<()> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PipelineStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<i64>,
     pub stages: Vec<StageStatus>,
 }
@@ -74,9 +79,13 @@ pub struct PipelineStatus {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StageStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<i64>,
 }
 
@@ -114,18 +123,18 @@ fn entity_display_name<'a>(name: Option<&'a str>, id: Option<&'a str>) -> &'a st
     }
 }
 
-/// Parsed view of a `status` response.
+/// Parsed view of a `status` response
 ///
 /// `pipelinesStatus` arrives as a JSON object keyed by pipeline name (or, in
-/// some responses, as an array), so we normalize once into a vector and hand
-/// the raw value back through for `--json`.
+/// some responses, as an array), so we normalize once into a vector
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct RunSummary {
     pub sn: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     pub pipelines: Vec<PipelineStatus>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub raw_pipelines: Option<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub logs: Vec<StageLog>,
 }
 
 /// Parse `KEY=VALUE` pairs from repeatable `--env` flags.
@@ -163,6 +172,51 @@ pub fn normalize_status(status: Option<&str>) -> String {
         Some(other) => other.to_string(),
         None => "-".to_string(),
     }
+}
+
+/// True when a build, pipeline, stage, or check status represents failure
+pub fn is_failed_status(status: Option<&str>) -> bool {
+    matches!(normalize_status(status).as_str(), "error" | "failure")
+}
+
+/// True when `value` matches CNB's `cnb-<seg>-<seg>...` build serial format
+pub fn is_valid_sn(value: &str) -> bool {
+    let trimmed = value.trim();
+    let Some(rest) = trimmed
+        .get(..4)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("cnb-"))
+        .and_then(|_| trimmed.get(4..))
+    else {
+        return false;
+    };
+    let mut parts = rest.split('-');
+    let first_ok = parts
+        .next()
+        .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let second_ok = parts
+        .next()
+        .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()));
+    first_ok
+        && second_ok
+        && parts.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// Extract a build serial number from a CNB build log URL
+pub fn extract_sn_from_url(url: &str) -> Option<String> {
+    for marker in ["/-/build/logs/", "/-/build/"] {
+        let Some((_, tail)) = url.split_once(marker) else {
+            continue;
+        };
+        let seg = tail
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        if is_valid_sn(seg) {
+            return Some(seg.to_string());
+        }
+    }
+    None
 }
 
 /// Flatten `pipelinesStatus` (object keyed by pipeline name, or array) into an ordered vector.
@@ -250,8 +304,20 @@ pub(super) fn emit_value<T: Serialize>(
 }
 
 pub(super) fn resolve_sn(flag: Option<&str>) -> Result<String> {
-    if let Some(sn) = opt(flag) {
-        return Ok(sn);
+    if let Some(raw) = opt(flag) {
+        if raw.contains("/-/build/") {
+            return extract_sn_from_url(&raw).ok_or_else(|| Error::Usage {
+                message: format!("could not extract a valid build SN from \"{raw}\""),
+            });
+        }
+        if raw.contains('/') {
+            return Err(Error::Usage {
+                message: format!(
+                    "\"{raw}\" looks like a check context, not a build SN; pass the SN from `target_url` or run `cnb pr checks <NUMBER> --log-failed`"
+                ),
+            });
+        }
+        return Ok(raw);
     }
     if let Some(sn) = env_var(BUILD_SN_ENV) {
         return Ok(sn);
@@ -268,12 +334,12 @@ pub(super) fn env_var(key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-pub(super) fn summarize(sn: &str, status: &BuildStatus) -> RunSummary {
+pub fn summarize(sn: &str, status: &BuildStatus) -> RunSummary {
     RunSummary {
         sn: sn.to_string(),
         status: status.status.clone(),
         pipelines: parse_pipelines(status.pipelines_status.as_ref()),
-        raw_pipelines: status.pipelines_status.clone(),
+        logs: Vec::new(),
     }
 }
 
@@ -388,5 +454,41 @@ mod tests {
     fn sn_arg_wins_over_env_var() {
         assert_eq!(resolve_sn(Some("cnb-given")).unwrap(), "cnb-given");
         assert_eq!(resolve_sn(Some("  cnb-x  ")).unwrap(), "cnb-x");
+        assert_eq!(
+            resolve_sn(Some(
+                "https://cnb.cool/acme/rocket/-/build/logs/cnb-1qa-abc"
+            ))
+            .unwrap(),
+            "cnb-1qa-abc"
+        );
+        assert!(matches!(
+            resolve_sn(Some("cnb/pull_request/lint")),
+            Err(Error::Usage { .. })
+        ));
+    }
+
+    #[test]
+    fn sn_validation_url_extraction_and_failed_status() {
+        assert!(is_valid_sn("cnb-1qa-1i3f5ecau"));
+        assert!(is_valid_sn("CNB-abc-123-001"));
+        assert!(!is_valid_sn("cnb-onlyone"));
+        assert!(!is_valid_sn("cnb/pull_request/lint"));
+        assert_eq!(
+            extract_sn_from_url("https://cnb.cool/a/b/-/build/logs/cnb-1qa-abc?tab=1"),
+            Some("cnb-1qa-abc".into())
+        );
+        assert_eq!(
+            extract_sn_from_url("https://cnb.cool/a/b/-/build/cnb-1qa-def#top"),
+            Some("cnb-1qa-def".into())
+        );
+        assert_eq!(
+            extract_sn_from_url("https://cnb.cool/a/b/-/build/logs/not-an-sn"),
+            None
+        );
+        assert!(is_failed_status(Some("error")));
+        assert!(is_failed_status(Some("failed")));
+        assert!(is_failed_status(Some("failure")));
+        assert!(!is_failed_status(Some("success")));
+        assert!(!is_failed_status(Some("cancel")));
     }
 }

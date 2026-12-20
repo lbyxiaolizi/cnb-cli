@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::args::{ListArgs, ViewArgs};
-use super::{emit_value, format_duration, normalize_status, opt, resolve_sn, summarize};
+use super::logs::{LogOptions, collect_run_logs, format_stage_logs};
+use super::{
+    RunSummary, emit_value, format_duration, normalize_status, opt, resolve_sn, summarize,
+};
 use crate::api::model::{BuildStatus, PipelineRun};
 use crate::cmd::util;
 use crate::context::Context;
@@ -137,8 +140,10 @@ pub(super) async fn list(args: &ListArgs, ctx: &Context) -> Result<()> {
                 ]);
             }
         });
-        ctx.out.blank();
-        ctx.out.line(format!("View in browser: {web_url}/-/build"));
+        if ctx.out.is_tty() {
+            ctx.out.blank();
+            ctx.out.line(format!("View in browser: {web_url}/-/build"));
+        }
     })
 }
 
@@ -154,48 +159,80 @@ pub(super) async fn view(args: &ViewArgs, ctx: &Context) -> Result<()> {
 
     let path = ctx.repo_path(&repo, &format!("build/status/{sn}"));
     let status: BuildStatus = ctx.client.get(&path, &[]).await?;
-    let summary = summarize(&sn, &status);
+    let mut summary = summarize(&sn, &status);
+    let want_logs = args.log || args.log_failed;
+    if want_logs {
+        summary.logs = collect_run_logs(
+            ctx,
+            &repo,
+            &sn,
+            &summary,
+            &LogOptions {
+                failed_only: args.log_failed && !args.log,
+                tail: args.tail,
+                allow_fallback: true,
+                ..LogOptions::default()
+            },
+        )
+        .await?;
+    }
     let url = ctx.repo_url(&repo, &format!("build/logs/{sn}"));
-    let color = ctx.out.color();
 
     emit_value(ctx, &summary, &args.out, || {
-        let overall = normalize_status(summary.status.as_deref());
-        ctx.out.line(format!("{sn} · {overall}"));
-        ctx.out.blank();
-        if summary.pipelines.is_empty() {
-            ctx.out.note("no pipeline reported for this run yet");
-        } else {
-            ctx.out.table(|t| {
-                t.set_header(vec!["PIPELINE", "STATUS", "DURATION"]);
-                for p in &summary.pipelines {
-                    t.add_row(vec![
-                        output::text_cell(p.display_name()),
-                        output::state_cell(&normalize_status(p.status.as_deref()), color),
-                        output::num_cell(format_duration(p.duration)),
-                    ]);
-                }
-            });
+        render_summary_tables(ctx, &summary);
+        if !summary.logs.is_empty() {
+            ctx.out.line(format_stage_logs(&summary.logs));
             ctx.out.blank();
-            for p in &summary.pipelines {
-                if p.stages.is_empty() {
-                    continue;
-                }
-                ctx.out.line(format!("## {}", p.display_name()));
-                ctx.out.table(|t| {
-                    t.set_header(vec!["STAGE", "STATUS", "DURATION"]);
-                    for s in &p.stages {
-                        t.add_row(vec![
-                            output::text_cell(s.display_name()),
-                            output::state_cell(&normalize_status(s.status.as_deref()), color),
-                            output::num_cell(format_duration(s.duration)),
-                        ]);
-                    }
-                });
-                ctx.out.blank();
-            }
+        } else if want_logs {
+            let label = if args.log_failed && !args.log {
+                "no failed stages for this run"
+            } else {
+                "no logs available for this run"
+            };
+            ctx.out.note(label);
         }
         ctx.out.line(url);
     })
+}
+
+/// Render a run's overall status line plus pipeline and stage timing tables
+pub fn render_summary_tables(ctx: &Context, summary: &RunSummary) {
+    let color = ctx.out.color();
+    let overall = normalize_status(summary.status.as_deref());
+    ctx.out.line(format!("{} · {overall}", summary.sn));
+    ctx.out.blank();
+    if summary.pipelines.is_empty() {
+        ctx.out.note("no pipeline reported for this run yet");
+        return;
+    }
+    ctx.out.table(|t| {
+        t.set_header(vec!["PIPELINE", "STATUS", "DURATION"]);
+        for p in &summary.pipelines {
+            t.add_row(vec![
+                output::text_cell(p.display_name()),
+                output::state_cell(&normalize_status(p.status.as_deref()), color),
+                output::num_cell(format_duration(p.duration)),
+            ]);
+        }
+    });
+    ctx.out.blank();
+    for p in &summary.pipelines {
+        if p.stages.is_empty() {
+            continue;
+        }
+        ctx.out.line(format!("## {}", p.display_name()));
+        ctx.out.table(|t| {
+            t.set_header(vec!["STAGE", "STATUS", "DURATION"]);
+            for s in &p.stages {
+                t.add_row(vec![
+                    output::text_cell(s.display_name()),
+                    output::state_cell(&normalize_status(s.status.as_deref()), color),
+                    output::num_cell(format_duration(s.duration)),
+                ]);
+            }
+        });
+        ctx.out.blank();
+    }
 }
 
 pub(super) async fn fetch_run(ctx: &Context, repo: &RepoRef, sn: &str) -> Result<PipelineRun> {

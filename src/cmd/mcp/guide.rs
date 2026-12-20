@@ -195,10 +195,11 @@ Inspect per-model prompt/cached/completion/thinking tokens and credit cost for a
         body: r#"# CNB CLI Cheatsheet (`cnb`)
 
 ## Structured Output Flags (supported on all read/list/view commands)
-- `--json` or `--json number,title,author.username` (use `-field` to exclude fields)
+- `--json` or `--json number,title,author.username` (use `-field` to exclude fields; omits `null` fields; compact JSON when non-TTY; set `CNB_FORMAT=json` or `config set format json` to default to JSON)
 - `-q / --jq '<expr>'` — embedded pure-Rust jq filter (e.g. `--json -q '.[] | select(.state=="open") | .number'`)
 - `-t / --template '<go-tpl>'` — Go template (`{{range .}}{{.number}}{{"\n"}}{{end}}`, `autocolor`, `color`, `timeago`, `pluck`, `join`, `tablerow`)
 - `-L / --limit <N>` and `--paginate`
+- Non-TTY table output defaults to header + TSV without box borders
 
 ## Core Commands
 - Dashboard & Auth:
@@ -206,17 +207,17 @@ Inspect per-model prompt/cached/completion/thinking tokens and credit cost for a
 - Cloud-Native Workspaces (`workspace` | `ws` | `cs` | `dev`):
   `cnb ws list`, `cnb ws up [--cpus 32] [--gpu] [-P profile]`, `cnb ws ssh [--config]`, `cnb ws exec [--sync] -- <cmd>`, `cnb ws sync`, `cnb ws cp`, `cnb ws open`, `cnb ws code`, `cnb ws ports forward|preview`, `cnb ws image list|build`, `cnb ws profile list|save|show|delete`, `cnb ws stop`, `cnb ws delete`
 - Merge Requests & Issues:
-  `cnb pr list|view|create|merge|checkout|diff|checks|review|comment` (`cnb co <num>`)
+  `cnb pr list|view|create|merge|checkout|diff|checks [--log-failed] [--tail N]|review|comment` (`cnb co <num>`)
   `cnb issue list|view|create|edit|close|reopen|comment|comments` (`cnb label list|create|delete`)
 - Pipelines, Releases & Repos:
-  `cnb run list|view|watch|logs|rerun|cancel`
+  `cnb run list|view [--log|--log-failed] [--tail N]|watch|logs [--failed] [--tail N]|rerun|cancel`
   `cnb release list|view|create|upload|download`
   `cnb repo view|list|clone|fork|create|contents`
 - AI, NPC, Search & Raw API:
   `cnb npc run|prs|commits|actions|search`
   `cnb ai chat|audit`
   `cnb search repos|npc|trending|kb`
-  `cnb api /user -i --jq '.username'`"#,
+  `cnb api /user -i -q '.username'` (`-Q key=val` for query params, `-o file` for raw/binary downloads, supports `/{repo}/...` and `/-/...`)"#,
     },
 ];
 

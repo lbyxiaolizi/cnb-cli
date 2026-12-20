@@ -180,6 +180,10 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pager: Option<String>,
 
+    /// Default output format (`table` or `json`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+
     /// When true, output omits ANSI color.
     pub no_color: bool,
 
@@ -200,6 +204,7 @@ impl Default for Config {
             git_protocol: "https".to_string(),
             editor: None,
             pager: None,
+            format: None,
             no_color: false,
             profiles: BTreeMap::new(),
             extra: BTreeMap::new(),
@@ -274,6 +279,17 @@ impl Config {
             message: err.to_string(),
         })?;
         write_private_atomic(&path, &body)
+    }
+}
+
+/// Parse an output format string (`table` or `json`)
+pub fn parse_output_format(raw: &str) -> Result<crate::output::Format> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "table" => Ok(crate::output::Format::Table),
+        "json" => Ok(crate::output::Format::Json),
+        other => Err(Error::Usage {
+            message: format!("invalid output format \"{other}\": expected \"table\" or \"json\""),
+        }),
     }
 }
 
@@ -559,6 +575,7 @@ mod tests {
             git_protocol: "https".into(),
             editor: Some("vim".into()),
             pager: None,
+            format: None,
             no_color: true,
             profiles,
             extra: BTreeMap::new(),
@@ -566,6 +583,19 @@ mod tests {
         let yaml = serde_saphyr::to_string(&cfg).unwrap();
         let back: Config = serde_saphyr::from_str(&yaml).unwrap();
         assert_eq!(cfg, back);
+    }
+
+    #[test]
+    fn parse_output_format_accepts_table_and_json() {
+        assert_eq!(
+            parse_output_format("table").unwrap(),
+            crate::output::Format::Table
+        );
+        assert_eq!(
+            parse_output_format(" JSON ").unwrap(),
+            crate::output::Format::Json
+        );
+        assert!(parse_output_format("xml").is_err());
     }
 
     #[test]

@@ -19,7 +19,7 @@ $ cnb ws exec --sync -- cargo test --all-targets
 | --- | --- | --- |
 | Runtime & distribution | Single static Rust binary; no Node.js or external `jq` required | Node.js npm package (run via `npm` or `npx`) |
 | CLI ergonomics & agent-friendliness | `gh`-style resource commands (`repo`, `pr`/`co`, `issue`/`label`, `release`, `run`, `ws`, `npc`, `ai`) with repo/branch inference; non-TTY calls fail fast with a usage error instead of blocking ([`src/prompt.rs`](./src/prompt.rs)) | Generated from CNB OpenAPI / Swagger definitions; infers repo and host from Git remotes |
-| Output & token efficiency | `--json [FIELDS]` (nested paths and `-field` exclusion), embedded pure-Rust `--jq`, and Go `--template`; `cnb mcp` truncates oversized subprocess output to 100 KiB head/tail | Standard OpenAPI CLI output |
+| Output & token efficiency | `--json [FIELDS]` (nested paths, `-field` exclusion, omits `null` fields), embedded pure-Rust `--jq`, and Go `--template`; non-TTY defaults to TSV or compact JSON (configurable via `CNB_FORMAT=json` or `config.yml` `format`); `cnb pr checks --log-failed` / `cnb run logs --failed` skip passing stages and fall back to Base64 full-pipeline logs; `cnb mcp` truncates oversized subprocess output to 100 KiB head/tail | Standard OpenAPI CLI output |
 | Automation safety & exit codes | Stable exit codes ([`docs/scripting-and-automation.md`](./docs/scripting-and-automation.md#4-稳定退出码契约exit-codes)); `cnb ws delete` refuses to delete un-restored backups without `--force`; `cnb git-credential` restricts tokens to trusted hosts | Standard platform CLI and credential flow |
 | Cloud-native workspaces & built-in MCP | Dynamic CPU/ARM64/GPU launches without editing `.cnb.yml`, 4-layer image/cache reuse, managed `~/.cnb/known_hosts` for `ssh`/`exec`/`sync`/`cp`, desktop/web IDE launchers, port preview, and native stdio `cnb mcp` (NDJSON and `Content-Length`) with `cnb_ws_list`, `cnb_ws_sync`, and `cnb_ws_exec` | Node.js stdio MCP server launched via `npx -y @cnbcool/cnb-cli@latest mcp` |
 | Credential coexistence (`~/.cnb/token`) | Shares `~/.cnb/token` (`{"auths": {"<host>": ...}}`, `client_id: "cnb_cli"`) using atomic `0600` writes, preserving other hosts and refreshing expiring tokens | Shares the same `~/.cnb/token` envelope |
@@ -105,7 +105,6 @@ Full command, configuration, workspace, MCP, and automation docs live in [`./doc
 
 - **Shared credentials**: Both `cnb-cli` and `@cnbcool/cnb-cli` read and write `~/.cnb/token`, so logging in with either tool works for both.
 - **Git vs workspace SSH**: CNB Git remotes use HTTPS with `cnb git-credential`; cloud workspaces use a separate OpenSSH endpoint with host keys stored in `~/.cnb/known_hosts`.
-- **`-q` in `cnb api`**: `-q` sets URL query parameters (`--query`); pass `--jq` to filter responses.
 - **Exit codes**: See [`docs/scripting-and-automation.md`](./docs/scripting-and-automation.md#4-稳定退出码契约exit-codes) (implemented in [`src/error.rs`](./src/error.rs)).
 - **Source builds**: Building from source requires nightly Rust.
 

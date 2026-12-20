@@ -121,8 +121,10 @@ pub(super) async fn view(args: &ViewArgs, ctx: &Context) -> Result<()> {
                 ctx.out.line(line);
             }
         }
-        ctx.out.blank();
-        ctx.out.line(format!("View in browser: {url}"));
+        if ctx.out.is_tty() {
+            ctx.out.blank();
+            ctx.out.line(format!("View in browser: {url}"));
+        }
     })
 }
 

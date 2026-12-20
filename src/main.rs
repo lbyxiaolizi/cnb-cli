@@ -91,7 +91,7 @@ async fn run(cli: Cli, matches: ArgMatches) -> Result<(), Error> {
         colored::control::set_override(false);
     }
 
-    let format = cli::detect_format(&matches);
+    let format = cli::resolve_format(&matches, &cfg, env::var("CNB_FORMAT").ok().as_deref())?;
     let jq = cli::detect_jq(&matches);
 
     let cwd = env::current_dir().map_err(|source| Error::Io {

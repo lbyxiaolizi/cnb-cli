@@ -95,6 +95,18 @@ pub struct ViewArgs {
     #[arg(short = 'w', long)]
     pub web: bool,
 
+    /// Show logs for all stages
+    #[arg(long)]
+    pub log: bool,
+
+    /// Show logs for failed stages
+    #[arg(long)]
+    pub log_failed: bool,
+
+    /// Maximum number of log lines per stage
+    #[arg(long, value_name = "N")]
+    pub tail: Option<usize>,
+
     #[command(flatten)]
     pub out: OutputArgs,
 }
@@ -139,6 +151,14 @@ pub struct LogsArgs {
     /// Print only the log of this stage id or name
     #[arg(long, value_name = "STAGE")]
     pub stage: Option<String>,
+
+    /// Print logs only for failed stages
+    #[arg(long, visible_alias = "log-failed")]
+    pub failed: bool,
+
+    /// Maximum number of log lines per stage
+    #[arg(long, value_name = "N")]
+    pub tail: Option<usize>,
 
     /// Follow the run until it finishes, then print logs
     #[arg(short = 'f', long)]

@@ -404,7 +404,7 @@ pub async fn wait_for_workspace_ready(
 
     let fast_can_probe = match ctx.client.get::<BuildStatus>(&status_path, &[]).await {
         Ok(status) => matches!(
-            evaluate_build_readiness(&to_run_summary(sn, &status)),
+            evaluate_build_readiness(&run::summarize(sn, &status)),
             BuildReadiness::ReadyToProbeDetail { .. }
         ),
         // Tokens without `repo-cnb-trigger:r` may still serve `workspace/detail/{sn}`
@@ -429,7 +429,7 @@ pub async fn wait_for_workspace_ready(
         let mut can_probe_detail = true;
 
         if let Ok(status) = ctx.client.get::<BuildStatus>(&status_path, &[]).await {
-            let summary = to_run_summary(sn, &status);
+            let summary = run::summarize(sn, &status);
             match evaluate_build_readiness(&summary) {
                 BuildReadiness::Failed { reason } => {
                     spinner.finish_and_clear();
@@ -499,7 +499,7 @@ pub(crate) async fn wait_for_build_terminal(
 
     loop {
         let status: BuildStatus = ctx.client.get(&status_path, &[]).await?;
-        let summary = to_run_summary(sn, &status);
+        let summary = run::summarize(sn, &status);
         let overall = run::normalize_status(summary.status.as_deref());
 
         let active_stage = summary
@@ -539,15 +539,6 @@ pub(crate) async fn wait_for_build_terminal(
             });
         }
         tokio::time::sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
-    }
-}
-
-fn to_run_summary(sn: &str, status: &BuildStatus) -> RunSummary {
-    RunSummary {
-        sn: sn.to_string(),
-        status: status.status.clone(),
-        pipelines: run::parse_pipelines(status.pipelines_status.as_ref()),
-        raw_pipelines: status.pipelines_status.clone(),
     }
 }
 
@@ -782,7 +773,7 @@ mod tests {
                     },
                 ],
             }],
-            raw_pipelines: None,
+            logs: Vec::new(),
         };
         assert_eq!(
             evaluate_build_readiness(&waiting),

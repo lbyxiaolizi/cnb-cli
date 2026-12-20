@@ -103,6 +103,15 @@ impl Client {
         {
             req = req.header(AUTHORIZATION, val);
         }
+        if !headers.keys().any(|k| k.eq_ignore_ascii_case("accept")) {
+            // Override the default JSON-only Accept header so `cnb api` works with text and binary endpoints
+            req = req.header(
+                ACCEPT,
+                HeaderValue::from_static(
+                    "application/vnd.cnb.api+json, application/json;q=0.9, */*;q=0.8",
+                ),
+            );
+        }
         for (key, value) in headers {
             if let Ok(val) = HeaderValue::from_str(value) {
                 req = req.header(key.as_str(), val);
@@ -189,6 +198,24 @@ impl Client {
                 message: "could not read response body".into(),
                 detail: err.to_string(),
             })
+    }
+
+    /// Fetch response body as text while accepting JSON and plain-text payloads
+    pub async fn get_text(&self, path: &str, query: &[(&str, String)]) -> Result<String> {
+        let req = self
+            .request(Method::GET, path)
+            .header(
+                ACCEPT,
+                HeaderValue::from_static(
+                    "application/vnd.cnb.api+json, application/json;q=0.9, text/plain;q=0.8, */*;q=0.7",
+                ),
+            )
+            .query(&collect_query(query));
+        let resp = self.send(req, path).await?;
+        resp.text().await.map_err(|err| Error::Network {
+            message: "could not read response body".into(),
+            detail: err.to_string(),
+        })
     }
 
     /// Walk a paginated endpoint until a short page, `limit`, or `MAX_PAGES`.

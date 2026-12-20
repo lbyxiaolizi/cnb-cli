@@ -392,6 +392,14 @@ pub struct ReviewsArgs {
 
 #[derive(Debug, Args)]
 pub struct ChecksArgs {
+    /// Fetch pipeline timing and failed stage logs for failing checks
+    #[arg(long, visible_alias = "logs")]
+    pub log_failed: bool,
+
+    /// Maximum number of log lines per failed stage
+    #[arg(long, value_name = "N")]
+    pub tail: Option<usize>,
+
     #[command(flatten)]
     pub target: PrTarget,
 

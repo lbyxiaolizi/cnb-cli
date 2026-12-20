@@ -6,6 +6,8 @@ use crate::cmd::{
     ai, api, auth, browse, completion, config_cmd, git_credential, issue, mcp, npc, org, pr,
     release, repo, run, search, status, user, workspace,
 };
+use crate::config::{self, Config};
+use crate::error::Result;
 pub use crate::output::Format;
 
 #[derive(Debug, Parser)]
@@ -75,13 +77,27 @@ impl OutputArgs {
     }
 }
 
-/// Decide the output mode from the parsed arguments at any subcommand depth.
-pub fn detect_format(matches: &ArgMatches) -> Format {
+/// Resolve output format from CLI flags, `CNB_FORMAT`, and `config.yml`
+pub fn resolve_format(
+    matches: &ArgMatches,
+    cfg: &Config,
+    env_format: Option<&str>,
+) -> Result<Format> {
     if has_flag(matches, "json") || detect_jq(matches).is_some() {
-        Format::Json
-    } else {
-        Format::Table
+        return Ok(Format::Json);
     }
+    if let Some(raw) = env_format.map(str::trim).filter(|s| !s.is_empty()) {
+        return config::parse_output_format(raw);
+    }
+    if let Some(raw) = cfg
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return config::parse_output_format(raw);
+    }
+    Ok(Format::Table)
 }
 
 /// Extract `--jq` from whichever subcommand level supplied it.
@@ -187,23 +203,51 @@ mod tests {
         let m = build()
             .try_get_matches_from(["cnb", "pr", "list", "--json", "number,title"])
             .unwrap();
-        assert_eq!(detect_format(&m), Format::Json);
+        assert_eq!(
+            resolve_format(&m, &Config::default(), None).unwrap(),
+            Format::Json
+        );
         assert_eq!(detect_jq(&m), None);
 
         let m_jq = build()
             .try_get_matches_from(["cnb", "user", "-q", ".username"])
             .unwrap();
-        assert_eq!(detect_format(&m_jq), Format::Json);
+        assert_eq!(
+            resolve_format(&m_jq, &Config::default(), None).unwrap(),
+            Format::Json
+        );
         assert_eq!(detect_jq(&m_jq).as_deref(), Some(".username"));
 
         let m_api_jq = build()
-            .try_get_matches_from(["cnb", "api", "user", "-q", "a=1", "--jq", ".username"])
+            .try_get_matches_from(["cnb", "api", "user", "-Q", "a=1", "-q", ".username"])
             .unwrap();
-        assert_eq!(detect_format(&m_api_jq), Format::Json);
+        assert_eq!(
+            resolve_format(&m_api_jq, &Config::default(), None).unwrap(),
+            Format::Json
+        );
         assert_eq!(detect_jq(&m_api_jq).as_deref(), Some(".username"));
 
         let m_table = build().try_get_matches_from(["cnb", "pr", "list"]).unwrap();
-        assert_eq!(detect_format(&m_table), Format::Table);
+        assert_eq!(
+            resolve_format(&m_table, &Config::default(), None).unwrap(),
+            Format::Table
+        );
+        let json_cfg = Config {
+            format: Some("json".into()),
+            ..Config::default()
+        };
+        assert_eq!(
+            resolve_format(&m_table, &json_cfg, None).unwrap(),
+            Format::Json
+        );
+        assert_eq!(
+            resolve_format(&m_table, &json_cfg, Some("table")).unwrap(),
+            Format::Table
+        );
+        assert_eq!(
+            resolve_format(&m_api_jq, &Config::default(), Some("table")).unwrap(),
+            Format::Json
+        );
     }
 
     #[test]

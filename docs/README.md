@@ -142,18 +142,3 @@ CNB 官方提供了基于 Node.js 分发的 [`@cnbcool/cnb-cli`](https://www.npm
   ```bash
   cnb ws delete <SN> --force
   ```
-
----
-
-### Q6：为什么 `cnb api user -q '.username'` 报错提示 `expected KEY=VALUE`？
-
-**原因**：在 `cnb api` 子命令中，短选项 `-q` 被专门分配给了 URL 查询字符串参数（`-q / --query KEY=VALUE`，用于拼接 `?page=1` 等参数）。
-
-**解决**：在 `cnb api` 中执行 jq 表达式过滤时，请使用长选项 `--jq`：
-
-```bash
-cnb api user --jq '.username'
-cnb api repos/OWNER/REPO/-/pulls -q state=open --jq '.[].title'
-```
-
-（其余所有标准业务命令如 `cnb pr list`、`cnb ws list`、`cnb status` 均同时支持 `-q` 与 `--jq`。）

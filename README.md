@@ -19,7 +19,7 @@ $ cnb ws exec --sync -- cargo test --all-targets
 | --- | --- | --- |
 | 运行时与分发 | 单一静态 Rust 二进制，不依赖 Node.js 或外部 `jq` | Node.js / npm 包（通过 `npm` 或 `npx` 安装运行） |
 | 命令交互与 Agent 友好度 | `gh` 风格资源分组（`repo`、`pr`/`co`、`issue`/`label`、`release`、`run`、`ws`、`npc`、`ai`），自动推断仓库与分支；非 TTY 环境直接返回错误，不阻塞等待输入（[`src/prompt.rs`](./src/prompt.rs)） | 基于 CNB OpenAPI / Swagger 定义生成，支持从本地 Git 远端推断仓库与站点 |
-| 输出与 Token 效率 | 支持 `--json [FIELDS]`（含嵌套路径与 `-field` 排除）、内嵌纯 Rust `--jq`、Go `--template`；`cnb mcp` 对超大子进程输出执行 100 KiB 头尾截断 | 面向 OpenAPI 命令返回的标准输出 |
+| 输出与 Token 效率 | 支持 `--json [FIELDS]`（含嵌套路径与 `-field` 排除，省略空字段）、内嵌纯 Rust `--jq`、Go `--template`；非 TTY 默认输出 TSV 或紧凑单行 JSON（支持 `CNB_FORMAT=json` 与 `config.yml` `format`）；`cnb pr checks --log-failed` / `cnb run logs --failed` 跳过通过阶段并支持全量日志 Base64 回退；`cnb mcp` 对超大子进程输出执行 100 KiB 头尾截断 | 面向 OpenAPI 命令返回的标准输出 |
 | 自动化安全与退出码 | 固定退出码映射（[`docs/scripting-and-automation.md`](./docs/scripting-and-automation.md#4-稳定退出码契约exit-codes)）；`cnb ws delete` 默认拒绝删除未恢复备份；`cnb git-credential` 仅对受信任域名返回令牌 | 平台标准 CLI / 凭据助手流程 |
 | 云原生开发机与内置 MCP | 支持免改 `.cnb.yml` 动态指定 CPU/ARM64/GPU 与镜像缓存复用、托管 `~/.cnb/known_hosts` 的 `ssh`/`exec`/`sync`/`cp`、桌面与 Web IDE 唤起及端口预览；内置双帧（NDJSON / `Content-Length`）stdio `cnb mcp`，包含 `cnb_ws_list`、`cnb_ws_sync`、`cnb_ws_exec` | 通过 `npx -y @cnbcool/cnb-cli@latest mcp` 启动 Node.js stdio MCP Server |
 | 凭据共存（`~/.cnb/token`） | 读写同一 `~/.cnb/token`（`{"auths": {"<host>": ...}}`，`client_id: "cnb_cli"`），同目录 `0600` 原子替换并保留其他站点条目，临期自动刷新 | 读写同一 `~/.cnb/token` 格式 |
@@ -107,7 +107,6 @@ git config --global credential.https://cnb.cool.useHttpPath true
 
 - **凭据共享**：与 `@cnbcool/cnb-cli` 共用 `~/.cnb/token`，任意一端登录后两端均可直接使用。
 - **Git 与 SSH**：CNB 代码仓库 Git 远端仅支持 HTTPS（配合 `cnb git-credential`）；云原生开发机使用独立 OpenSSH 端口，主机指纹托管在 `~/.cnb/known_hosts`。
-- **`cnb api` 的 `-q`**：`cnb api` 中 `-q` 表示 URL 查询参数 `--query`，执行 jq 过滤请使用 `--jq`。
 - **退出码**：稳定退出码定义见 [`docs/scripting-and-automation.md`](./docs/scripting-and-automation.md#4-稳定退出码契约exit-codes)（实现位于 [`src/error.rs`](./src/error.rs)）。
 - **源码构建工具链**：构建需要 nightly Rust。
 
