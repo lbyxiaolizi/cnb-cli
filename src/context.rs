@@ -1,9 +1,6 @@
 //! Per-invocation context shared by every command.
-//!
-//! Built once in `main` from the global flags; commands receive it by
-//! reference and use it to talk to the API, resolve the target repository,
-//! and emit output.
 
+use std::env;
 use std::path::PathBuf;
 
 use crate::api::client::Client;
@@ -11,28 +8,26 @@ use crate::auth::Auth;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::output::Output;
-use crate::repo::{REPO_SLUG_ENV, RepoRef};
+use crate::repo::{self, REPO_SLUG_ENV, RepoRef};
 
 /// Everything a command needs, resolved once at startup.
-#[allow(dead_code)]
 pub struct Context {
-    #[allow(dead_code)]
     pub cfg: Config,
     pub out: Output,
-    /// Client already authenticated with the best available token.
+    /// Client authenticated with the best available token.
     pub client: Client,
-    /// Resolved upstream (auth + refresh) used to build `client`.
+    /// Auth handler used to build `client`.
+    #[allow(dead_code)]
     pub auth: Auth,
-    /// Working directory, captured so tests can point it at a fixture.
+    /// Working directory captured so commands stay testable.
     pub cwd: PathBuf,
     pub debug: bool,
-    /// `--repo` value, if the user passed one globally.
+    /// Global `--repo` value when supplied.
     pub repo_override: Option<String>,
 }
 
 impl Context {
-    /// Build the context, resolving credentials unless the command runs
-    /// without them (`cnb auth login`, `cnb auth status`).
+    /// Build the context, resolving credentials unless `require_auth` is false.
     pub async fn new(
         cfg: Config,
         out: Output,
@@ -44,16 +39,16 @@ impl Context {
         let auth = Auth::new(cfg.clone(), debug);
         let token = match auth.resolve_fresh().await {
             Ok(resolved) => Some(resolved.token),
-            Err(e) if !require_auth => {
+            Err(err) if !require_auth => {
                 if debug {
-                    eprintln!("[debug] no credentials: {e}");
+                    eprintln!("[debug] no credentials: {err}");
                 }
                 None
             }
-            Err(e) => return Err(e),
+            Err(err) => return Err(err),
         };
         let client = Client::new(cfg.api_endpoint(), token, debug)?;
-        Ok(Context {
+        Ok(Self {
             cfg,
             out,
             client,
@@ -64,34 +59,31 @@ impl Context {
         })
     }
 
-    /// Host this context targets, e.g. `cnb.cool`.
     pub fn host(&self) -> &str {
         &self.cfg.host
     }
 
-    /// API path prefix for the resolved repository.
     pub async fn repo(&self, flag: Option<&str>) -> Result<RepoRef> {
         let flag = flag.or(self.repo_override.as_deref());
-        crate::repo::resolve(flag, &self.cfg.host, &self.cwd)
+        repo::resolve(flag, &self.cfg.host, &self.cwd)
     }
 
-    /// Repository for commands that read CNB pipeline env vars as fallback.
+    /// Resolve a repository, falling back to `CNB_REPO_SLUG` in pipelines.
     pub async fn repo_with_env(&self, flag: Option<&str>) -> Result<RepoRef> {
         match self.repo(flag).await {
             Ok(r) => Ok(r),
-            Err(e) => {
-                // Pipelines expose CNB_REPO_SLUG; surface it as the hint.
-                if let Ok(slug) = std::env::var(REPO_SLUG_ENV) {
-                    if !slug.trim().is_empty() {
-                        return crate::repo::parse_slug(&slug);
-                    }
+            Err(err) => {
+                if let Ok(slug) = env::var(REPO_SLUG_ENV)
+                    && !slug.trim().is_empty()
+                {
+                    return repo::parse_slug(&slug);
                 }
-                Err(e)
+                Err(err)
             }
         }
     }
 
-    /// API path for a repository-scoped resource, with `{repo}` expanded.
+    /// API path for a repository-scoped resource with `{repo}` expanded.
     pub fn repo_path(&self, repo: &RepoRef, suffix: &str) -> String {
         format!("/{}/-/{}", repo.slug(), suffix.trim_start_matches('/'))
     }
@@ -106,12 +98,12 @@ impl Context {
         }
     }
 
-    /// Require a numeric PR/issue number from a flag or CI env var.
+    /// Require a PR or issue number from a flag or CI env var.
     pub fn number_from(&self, flag: Option<&str>, env_key: &str) -> Result<String> {
         if let Some(n) = flag.map(str::trim).filter(|n| !n.is_empty()) {
             return Ok(n.trim_start_matches('#').to_string());
         }
-        if let Ok(n) = std::env::var(env_key) {
+        if let Ok(n) = env::var(env_key) {
             let n = n.trim();
             if !n.is_empty() {
                 return Ok(n.trim_start_matches('#').to_string());
@@ -122,7 +114,7 @@ impl Context {
         })
     }
 
-    /// Print the URL a command would open, in table mode only.
+    /// Print a URL in table mode only.
     pub fn print_url(&self, url: &str) {
         self.out.line(url);
     }

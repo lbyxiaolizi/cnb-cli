@@ -1,6 +1,9 @@
-//! `cnb config` — inspect and change configuration.
+//! Configuration inspection and mutation commands: `cnb config`.
+
+use std::env;
 
 use clap::{Args, Subcommand};
+use serde_json::Value;
 
 use crate::config::{self, Config};
 use crate::error::{Error, Result};
@@ -71,18 +74,16 @@ pub struct ListArgs {
 #[derive(Debug, Args)]
 pub struct PathArgs {}
 
-/// Keys stored in config.yml. Anything else is rejected so a typo surfaces
-/// immediately instead of silently writing a dead key.
 const KEYS: &[&str] = &[
     "host",
     "browser",
     "git_protocol",
     "editor",
     "pager",
+    "format",
     "no_color",
 ];
 
-/// Run `cnb config …`. Bare `cnb config` lists all values.
 pub async fn run(args: &ConfigArgs, cfg: &Config) -> Result<()> {
     let default = ConfigCommand::List(ListArgs { show_origin: false });
     match args.command.as_ref().unwrap_or(&default) {
@@ -95,8 +96,7 @@ pub async fn run(args: &ConfigArgs, cfg: &Config) -> Result<()> {
 }
 
 fn get(args: &GetArgs, cfg: &Config) -> Result<()> {
-    let value = lookup(cfg, &args.key)?;
-    match value {
+    match lookup(cfg, &args.key)? {
         Some(v) => {
             println!("{v}");
             Ok(())
@@ -112,6 +112,7 @@ fn set(args: &SetArgs, cfg: &Config) -> Result<()> {
     apply(&mut cfg, &args.key, &args.value)?;
     cfg.save()?;
     println!("Set {} to {}", args.key, args.value);
+
     Ok(())
 }
 
@@ -119,7 +120,7 @@ fn unset(args: &UnsetArgs, cfg: &Config) -> Result<()> {
     let mut cfg = cfg.clone();
     match args.key.as_str() {
         "host" => cfg.host = config::DEFAULT_HOST.to_string(),
-        "browser" | "editor" | "pager" => clear(&mut cfg, &args.key),
+        "browser" | "editor" | "pager" | "format" => clear(&mut cfg, &args.key),
         "git_protocol" => cfg.git_protocol = "https".to_string(),
         "no_color" => cfg.no_color = false,
         other => {
@@ -132,6 +133,7 @@ fn unset(args: &UnsetArgs, cfg: &Config) -> Result<()> {
     }
     cfg.save()?;
     println!("Unset {}", args.key);
+
     Ok(())
 }
 
@@ -139,8 +141,7 @@ fn list(args: &ListArgs, cfg: &Config) -> Result<()> {
     for key in KEYS {
         let value = lookup(cfg, key)?.unwrap_or_default();
         if args.show_origin {
-            let origin = origin_of(key);
-            println!("{key}={value}\t{origin}");
+            println!("{key}={value}\t{}", origin_of(key));
         } else {
             println!("{key}={value}");
         }
@@ -152,18 +153,20 @@ fn list(args: &ListArgs, cfg: &Config) -> Result<()> {
             println!("{key}={value}");
         }
     }
+
     Ok(())
 }
 
 fn path() -> Result<()> {
     println!("{}", config::config_path()?.display());
+
     Ok(())
 }
 
-/// Where a key's current value came from, for `--show-origin`.
 fn origin_of(key: &str) -> &'static str {
     match key {
-        "host" if std::env::var("CNB_HOST").is_ok() => "env:CNB_HOST",
+        "host" if env::var("CNB_HOST").is_ok() => "env:CNB_HOST",
+        "format" if env::var("CNB_FORMAT").is_ok() => "env:CNB_FORMAT",
         _ => "config",
     }
 }
@@ -175,8 +178,9 @@ fn lookup(cfg: &Config, key: &str) -> Result<Option<String>> {
         "git_protocol" => Some(cfg.git_protocol.clone()),
         "editor" => cfg.editor.clone(),
         "pager" => cfg.pager.clone(),
+        "format" => cfg.format.clone(),
         "no_color" => Some(cfg.no_color.to_string()),
-        other => cfg.extra.get(other).map(json_value_to_string).or(None),
+        other => cfg.extra.get(other).map(json_value_to_string),
     };
     match value {
         Some(v) => Ok(Some(v)),
@@ -208,16 +212,22 @@ fn apply(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
         }
         "editor" => cfg.editor = Some(value.to_string()),
         "pager" => cfg.pager = Some(value.to_string()),
+        "format" => {
+            let parsed = config::parse_output_format(value)?;
+            cfg.format = Some(match parsed {
+                crate::output::Format::Table => "table".to_string(),
+                crate::output::Format::Json => "json".to_string(),
+            });
+        }
         "no_color" => {
             cfg.no_color = parse_bool(value)?;
         }
         other => {
-            cfg.extra.insert(
-                other.to_string(),
-                serde_json::Value::String(value.to_string()),
-            );
+            cfg.extra
+                .insert(other.to_string(), Value::String(value.to_string()));
         }
     }
+
     Ok(())
 }
 
@@ -226,6 +236,7 @@ fn clear(cfg: &mut Config, key: &str) {
         "browser" => cfg.browser = None,
         "editor" => cfg.editor = None,
         "pager" => cfg.pager = None,
+        "format" => cfg.format = None,
         _ => {}
     }
 }
@@ -240,9 +251,9 @@ fn parse_bool(value: &str) -> Result<bool> {
     }
 }
 
-fn json_value_to_string(value: &serde_json::Value) -> String {
+fn json_value_to_string(value: &Value) -> String {
     match value {
-        serde_json::Value::String(s) => s.clone(),
+        Value::String(s) => s.clone(),
         other => other.to_string(),
     }
 }
@@ -251,47 +262,40 @@ fn json_value_to_string(value: &serde_json::Value) -> String {
 mod tests {
     use super::*;
 
-    fn cfg() -> Config {
+    fn test_config() -> Config {
         Config {
             host: "cnb.cool".into(),
-            browser: None,
-            git_protocol: "https".into(),
             editor: Some("vim".into()),
-            pager: None,
-            no_color: false,
-            profiles: Default::default(),
-            extra: Default::default(),
+            ..Config::default()
         }
     }
 
     #[test]
-    fn get_returns_known_keys() {
-        assert_eq!(lookup(&cfg(), "host").unwrap().as_deref(), Some("cnb.cool"));
-        assert_eq!(lookup(&cfg(), "editor").unwrap().as_deref(), Some("vim"));
-        assert_eq!(lookup(&cfg(), "browser").unwrap(), None);
+    fn get_returns_known_keys_and_rejects_unknown() {
+        let cfg = test_config();
+        assert_eq!(lookup(&cfg, "host").unwrap().as_deref(), Some("cnb.cool"));
+        assert_eq!(lookup(&cfg, "editor").unwrap().as_deref(), Some("vim"));
+        assert_eq!(lookup(&cfg, "browser").unwrap(), None);
+        assert!(matches!(lookup(&cfg, "nope"), Err(Error::Usage { .. })));
     }
 
     #[test]
-    fn get_rejects_unknown_keys() {
-        let err = lookup(&cfg(), "nope").unwrap_err();
-        assert!(matches!(err, Error::Usage { .. }));
-    }
-
-    #[test]
-    fn set_validates_git_protocol() {
-        let mut c = cfg();
+    fn set_validates_git_protocol_and_booleans() {
+        let mut c = test_config();
         assert!(apply(&mut c, "git_protocol", "https").is_ok());
         assert!(apply(&mut c, "git_protocol", "ssh").is_err());
-    }
 
-    #[test]
-    fn set_parses_booleans() {
-        let mut c = cfg();
         apply(&mut c, "no_color", "true").unwrap();
         assert!(c.no_color);
         apply(&mut c, "no_color", "off").unwrap();
         assert!(!c.no_color);
         assert!(apply(&mut c, "no_color", "maybe").is_err());
+
+        apply(&mut c, "format", "JSON").unwrap();
+        assert_eq!(c.format.as_deref(), Some("json"));
+        apply(&mut c, "format", "table").unwrap();
+        assert_eq!(c.format.as_deref(), Some("table"));
+        assert!(apply(&mut c, "format", "yaml").is_err());
     }
 
     #[test]

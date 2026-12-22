@@ -11,7 +11,7 @@ main:
         tags: cnb:arch:amd64
         cpus: 8
       docker:
-        image: rust:1-bookworm
+        image: rustlang/rust:nightly-bookworm
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -69,7 +69,7 @@ main:
         tags: cnb:arch:amd64
         cpus: 16
       docker:
-        image: rust:1-bookworm
+        image: rustlang/rust:nightly-bookworm
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -246,7 +246,7 @@ main:
         tags: cnb:arch:amd64
         cpus: 16
       docker:
-        image: rust:1-bookworm
+        image: rustlang/rust:nightly-bookworm
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -424,7 +424,7 @@ main:
         tags: cnb:arch:amd64
         cpus: 8
       docker:
-        image: rust:1-bookworm
+        image: rustlang/rust:nightly-bookworm
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -496,7 +496,7 @@ main:
         tags: cnb:arch:amd64
         cpus: 16
       docker:
-        image: rust:1-bookworm
+        image: rustlang/rust:nightly-bookworm
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -552,7 +552,7 @@ main:
         tags: cnb:arch:amd64
         cpus: 16
       docker:
-        image: rust:1-bookworm
+        image: rustlang/rust:nightly-bookworm
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write

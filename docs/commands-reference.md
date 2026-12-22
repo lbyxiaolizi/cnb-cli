@@ -50,7 +50,7 @@
 | 参数 | 说明 |
 | --- | --- |
 | `--json [<FIELDS>]` | 输出结构化 JSON；可选逗号分隔字段列表（支持嵌套路径如 `author.username` 与排除前缀 `-body`） |
-| `-q, --jq <EXPR>` | 使用内置纯 Rust `jaq` 引擎过滤 JSON（自动开启 JSON 模式，无需安装外部 `jq`；注：`cnb api` 中请用 `--jq`） |
+| `-q, --jq <EXPR>` | 使用内置纯 Rust `jaq` 引擎过滤 JSON（自动开启 JSON 模式，无需安装外部 `jq`） |
 | `-t, --template <TEMPLATE>` | 使用 Go Template 语法渲染输出（支持 `autocolor`、`color`、`timeago`、`join`、`pluck`、`tablerow`） |
 | `-L, --limit <N>` | 限制返回的最大记录条数 |
 | `--paginate` | 自动翻页拉取全部记录（每页最多 100 条） |
@@ -171,7 +171,7 @@ cnb repo compare main...release/v2 -q '.commits[].sha'
 | `merge` | `cnb pr merge [NUMBER] [--merge \| --squash \| --rebase] [--subject <TITLE>] [--body <BODY>] [--force] [--yes]` | 合并 MR（默认 `--merge`；仓库管理员可用 `--force` 强制合并） |
 | `comment` / `comments` | `cnb pr comment [NUMBER] [-b/--body <BODY>] [--body-file <FILE>] [--web]` · `cnb pr comments [NUMBER]` | 发表评论（省略 `-b` 时可从管道 stdin 读取）或列出全部评论 |
 | `review` / `reviews` | `cnb pr review [NUMBER] [--approve \| --request-changes \| --comment] [-b/--body <BODY>] [--body-file <FILE>]` · `cnb pr reviews [NUMBER]` | 提交代码评审意见或查看评审记录 |
-| `checks` | `cnb pr checks [NUMBER]` | 查看合并请求关联的流水线/提交状态检查 |
+| `checks` | `cnb pr checks [NUMBER] [--log-failed\|--logs] [--tail <N>]` | 查看合并请求关联的流水线/提交状态检查；传 `--log-failed` 自动提取失败检查的构建 `SN` 并拉取耗时表与失败 Stage 日志 |
 | `diff` | `cnb pr diff [NUMBER] [--no-pager]` | 查看代码变更 Diff |
 | `files` / `commits` | `cnb pr files [NUMBER]` · `cnb pr commits [NUMBER]` | 列出变更文件清单或包含的提交记录 |
 | `labels` | `cnb pr labels [NUMBER] [--add <NAME>] [--remove <NAME>]` | 查看或增删 MR 标签（参数可重复传入） |
@@ -282,9 +282,9 @@ cnb release download v0.2.0 -p "*apple-darwin*" -D ./bin --yes
 | 子命令 | 用法与核心参数 | 说明 |
 | --- | --- | --- |
 | `list` | `cnb run list [--status pending\|success\|error\|cancel] [--event <EVENT>] [--branch <BRANCH>] [--target <REF>] [--sha <SHA>] [--user <USER>] [--user-id <ID>] [--created-after <YYYY-MM-DD>] [--created-before <YYYY-MM-DD>]` | 分页筛选构建历史 |
-| `view` | `cnb run view [SN] [-w/--web]` | 查看单次构建的整体状态与各 Pipeline / Stage 耗时与状态 |
+| `view` | `cnb run view [SN] [-w/--web] [--log] [--log-failed] [--tail <N>]` | 查看单次构建的整体状态与各 Pipeline / Stage 耗时与状态；可选附带全量或仅失败 Stage 日志（`SN` 也支持传入构建日志 URL） |
 | `watch` | `cnb run watch [SN] [--interval <SECS>] [--timeout <SECS>] [--exit-status]` | 轮询跟踪构建直至结束（默认间隔 `5` 秒；加 `--exit-status` 时构建失败返回非零退出码） |
-| `logs` | `cnb run logs [SN] [--pipeline <ID_OR_NAME>] [--stage <ID_OR_NAME>] [-f/--follow]` | 打印构建日志，支持按流水线/阶段过滤或 `-f` 等待完成后输出 |
+| `logs` | `cnb run logs [SN] [--pipeline <ID_OR_NAME>] [--stage <ID_OR_NAME>] [--failed\|--log-failed] [--tail <N>] [-f/--follow]` | 打印构建日志；传 `--failed` 跳过通过的 Stage 请求，Stage 内容为空时自动回退读取并 Base64 解码全量流水线日志 |
 | `rerun` | `cnb run rerun [SN] [-b/--branch <BRANCH>] [--tag <TAG>] [--sha <SHA>] [-e/--event <EVENT>] [-T/--title <TITLE>] [--env <KEY=VALUE>] [--sync]` | 重跑指定 `SN`，或省略 `SN` 配合 `-b/--branch` 触发新构建（`-e` 默认为 `api_trigger`，须以 `api_trigger` 开头） |
 | `cancel` | `cnb run cancel [SN]` | 停止正在运行的流水线构建 |
 | `delete` | `cnb run delete [SN] [--yes]` | 删除指定构建号的日志记录 |
@@ -456,29 +456,27 @@ cnb browse 42
 
 ## 12. `cnb api` — 底层认证 OpenAPI 请求
 
-当你需要调用尚未封装为专用子命令的 CNB OpenAPI 接口，或在调试响应头与自定义请求载荷时，`cnb api` 会自动附带当前令牌并处理分页、字段投影、jq 过滤与模板渲染。
+当你需要调用尚未封装为专用子命令的 CNB OpenAPI 接口、读取纯文本或下载二进制附件，或在调试响应头与自定义请求载荷时，`cnb api` 会自动附带当前令牌并支持分页、字段投影、jq 过滤与模板渲染。
 
 ### 参数
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `<ENDPOINT>` | *必填* | API 路径（支持 `user`、`/user`、`/{repo}/-/pulls` 或完整 URL `https://api.cnb.cool/user`） |
+| `<ENDPOINT>` | *必填* | API 路径（支持 `user`、`/user`、`OWNER/REPO/-/pulls`、`/{repo}/-/pulls`、仓库相对路径 `/-/imgs/...` 或完整 URL `https://api.cnb.cool/user`） |
 | `-X, --method <METHOD>` | `GET` | HTTP 方法：`GET`、`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD`（大小写均支持） |
 | `-F, --field <KEY=VALUE>` | — | 添加**带类型推断**的 JSON 请求体字段（`123`、`true`、`["a"]`、`{"k":"v"}` 会自动解析为对应 JSON 类型，其余作为字符串） |
 | `-f, --raw-field <KEY=VALUE>` | — | 添加**纯字符串** JSON 请求体字段（即使值为 `"123"` 或 `"true"` 也保持 JSON 字符串类型） |
-| `-q, --query <KEY=VALUE>` | — | 添加 URL Query 参数（可重复传入） |
+| `-Q, --query <KEY=VALUE>` | — | 添加 URL Query 参数（可重复传入） |
 | `-H, --header <KEY:VALUE>` | — | 添加自定义 HTTP 请求头（可重复传入） |
 | `-i, --include` | `false` | 在响应体前打印 HTTP 状态行与响应头（`HTTP/1.1 200 OK` + Headers） |
 | `--paginate` | `false` | 自动递增 `page=1..N`（`page_size=100`）拉取并合并所有分页数组 |
 | `--limit <N>` | — | 分页拉取时截断保留的最大元素数 |
 | `--sleep <SECONDS>` | `0` | 分页请求之间的等待秒数（避免触发限流） |
 | `--json [<FIELDS>]` | — | 对返回的 JSON 对象或数组进行字段投影 |
-| `--jq <EXPR>` | — | 使用内置 jq 引擎过滤响应 JSON |
+| `-q, --jq <EXPR>` | — | 使用内置 jq 引擎过滤响应 JSON |
 | `-t, --template <TEMPLATE>` | — | 使用 Go 模板格式化响应 JSON |
+| `-o, --output <FILE>` | — | 将响应体写入指定文件（传 `-` 表示输出到标准输出）；未指定 JSON 转换时直接写入原始字节（支持文本与二进制附件） |
 | `--silent` | `false` | 静默执行，不向标准输出打印响应体 |
-
-> [!WARNING]
-> **注意 `cnb api` 中 `-q` 与 `--jq` 的区别**：为了与查询参数保持直观对应，在 `cnb api` 中短参数 **`-q` 表示 `--query <KEY=VALUE>`**；若要使用 jq 表达式过滤响应，请使用长参数 **`--jq <EXPR>`**。
 
 ### 示例
 
@@ -486,15 +484,19 @@ cnb browse 42
 # 查看当前用户信息并打印响应状态行与 HTTP 头
 cnb api user -i
 
-# 带查询参数分页调用接口，并用 --jq 提取字段
-cnb api /workspace/list -q status=running --jq '.list[].sn'
+# 带查询参数调用接口，并用 -q 提取字段
+cnb api /workspace/list -Q status=running -q '.list[].sn'
+
+# 直接读取仓库原始文本或下载 Issue/PR 二进制附件
+cnb api /{repo}/-/git/raw/HEAD/README.md
+cnb api /-/imgs/issues/1/uuid/arch.png -o ./arch.png
 
 # 发送 POST 请求：-F 自动推断布尔/数字/数组类型，-f 强制保留字符串
 cnb api -X POST /my-org/my-repo/-/issues \
   -f title="400" \
   -F priority='"P1"' \
   -F labels='["bug","api"]' \
-  --jq '.number'
+  -q '.number'
 ```
 
 ---

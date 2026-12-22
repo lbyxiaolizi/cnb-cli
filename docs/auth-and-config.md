@@ -253,6 +253,7 @@ cnb config unset no_color
 | `git_protocol` | 字符串 | `https` | Git 协议；CNB 仅支持 `https`（设为 `ssh` 会被校验拒绝） |
 | `editor` | 字符串（可选） | 未设置 | 编辑多行正文使用的编辑器；未设置时依次回退 `$EDITOR` -> `$VISUAL` -> `vi`（Windows 为 `notepad`） |
 | `pager` | 字符串（可选） | 未设置 | 查看长文件内容（如 `cnb repo contents`）时的分页器；设为空字符串或 `cat` 时直接输出 |
+| `format` | 字符串（可选） | `table` | 默认输出格式，支持 `table` 或 `json`（低于 `--json`/`-q` 与 `CNB_FORMAT`） |
 | `no_color` | 布尔值 | `false` | 设为 `true`（支持 `true/1/yes/on`）时全局关闭终端彩色输出 |
 | `profiles` | 映射表 | `{}` | 由 [`cnb ws profile save`](./workspaces.md) 维护的云原生开发机算力与镜像预设集合 |
 
@@ -289,7 +290,7 @@ profiles:
 
 ## 5. 全量环境变量参考手册
 
-`cnb-cli` 识别以下全部 **16 个** 环境变量，涵盖鉴权、端点路由、CI 流水线上下文自动感知与终端行为控制：
+`cnb-cli` 识别以下环境变量，涵盖鉴权、端点路由、CI 流水线上下文自动感知与终端行为控制：
 
 | 环境变量 | 类别 | 优先级与行为说明 |
 | --- | --- | --- |
@@ -305,6 +306,7 @@ profiles:
 | `CNB_ISSUE_NUMBER` | 流水线上下文 | Issue 相关触发的流水线中由平台注入的议题编号。使流水线内执行 `cnb issue view/comment/edit/close` 或 `cnb browse issue` 无需手写编号。 |
 | `CNB_CONFIG_DIR` | 状态存储 | 覆盖默认的 `~/.cnb` 目录路径（影响 `config.yml`、`token`、`known_hosts`），常用于多账号完全隔离或自动化测试沙箱。 |
 | `CNB_DEBUG` | 调试诊断 | 设置为任意值时，当 OpenAPI 请求返回错误（`Error::Api`），在标准错误输出额外打印完整请求 URL（配合 `--debug` 可输出每次请求方法与地址）。 |
+| `CNB_FORMAT` | 终端显示 | 设置默认输出格式（`table` 或 `json`）；优先级低于命令行 `--json`/`-q`，高于 `config.yml` 中的 `format`。 |
 | `NO_COLOR` | 终端显示 | 遵循 [no-color.org](https://no-color.org) 规范：只要变量存在且**非空**，立即关闭彩色输出（低于命令行 `--no-color` 显式开关）。 |
 | `CLICOLOR` | 终端显示 | 当设为 `CLICOLOR=0` 时关闭彩色输出。 |
 | `EDITOR` / `VISUAL` | 外部工具 | 当 `config.yml` 未设置 `editor` 时，交互式编辑 Issue / PR 正文依次回退查找 `$EDITOR` -> `$VISUAL` -> `vi` / `notepad`。 |

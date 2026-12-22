@@ -1,27 +1,24 @@
-//! `cnb status` — cross-repository dashboard of running workspaces and open issues.
+//! Cross-repository dashboard of running workspaces and open issues.
 //!
-//! Modelled after `gh status`, tailored for CNB's cloud-native workflow:
-//! concurrently queries `GET /workspace/list?status=running` and
-//! `GET /user/issues` via `tokio::join!`, presenting active cloud-native dev
-//! machines alongside open issues assigned to or created by the user.
-
-use std::collections::HashSet;
+//! Concurrently queries `GET /workspace/list?status=running` and
+//! `GET /user/issues` via `tokio::join!`.
 
 use clap::Args;
 use colored::Colorize;
 use comfy_table::Table;
+use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::api::model::{Label, User};
+use crate::cli::OutputArgs;
+use crate::cmd::util;
 use crate::context::Context;
 use crate::error::{Error, Result};
-use crate::output::{num_cell, state_cell, text_cell};
+use crate::{output, time};
 
-/// Default per-section item cap when `-L / --limit` is not specified.
 const DEFAULT_STATUS_LIMIT: usize = 20;
-/// CNB list endpoints clamp `page_size` to 100.
 const MAX_PAGE_SIZE: usize = 100;
-/// Guard against unbounded pagination loops.
 const MAX_PAGES: usize = 100;
 
 #[derive(Debug, Clone, Args)]
@@ -44,14 +41,9 @@ pub struct StatusArgs {
     pub exclude: Vec<String>,
 
     #[command(flatten)]
-    pub out: crate::cli::OutputArgs,
+    pub out: OutputArgs,
 }
 
-// ---------------------------------------------------------------------------
-// Wire & output models (`dto.WorkspaceListResult`, `dto.WorkspaceInfo`, `api.UserIssue`)
-// ---------------------------------------------------------------------------
-
-/// Paginated response envelope from `GET /workspace/list` (`dto.WorkspaceListResult`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkspaceListEnvelope {
@@ -70,7 +62,6 @@ pub struct WorkspacePageInfo {
     pub page_size: Option<i64>,
 }
 
-/// Cloud-native development workspace item (`dto.WorkspaceInfo`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StatusWorkspace {
@@ -94,25 +85,19 @@ pub struct StatusWorkspace {
 
 impl StatusWorkspace {
     pub fn repo_slug(&self) -> &str {
-        self.slug
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                self.repo_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or("-")
+        util::dash(
+            self.slug
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or(self.repo_url.as_deref()),
+        )
     }
 }
 
-/// Repository reference nested inside `api.UserIssue` (`api.RepoInfo`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IssueRepoInfo {
-    pub id: Option<serde_json::Value>,
+    pub id: Option<Value>,
     pub name: Option<String>,
     pub path: Option<String>,
     pub web_url: Option<String>,
@@ -120,21 +105,15 @@ pub struct IssueRepoInfo {
 
 impl IssueRepoInfo {
     pub fn slug(&self) -> &str {
-        self.path
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                self.name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or("-")
+        util::dash(
+            self.path
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or(self.name.as_deref()),
+        )
     }
 }
 
-/// Cross-repository user issue entry (`api.UserIssue` from `GET /user/issues`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserIssue {
@@ -160,20 +139,15 @@ pub struct UserIssue {
 
 impl UserIssue {
     pub fn repo_slug(&self) -> &str {
-        self.repo.as_ref().map(IssueRepoInfo::slug).unwrap_or("-")
+        self.repo.as_ref().map_or("-", IssueRepoInfo::slug)
     }
 }
 
-/// Combined status dashboard payload emitted in `--json` / `--jq` / `--template` modes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StatusReport {
     pub workspaces: Vec<StatusWorkspace>,
     pub issues: Vec<UserIssue>,
 }
-
-// ---------------------------------------------------------------------------
-// Entrypoint
-// ---------------------------------------------------------------------------
 
 pub async fn run(args: &StatusArgs, ctx: &Context) -> Result<()> {
     let limit = args.out.limit.unwrap_or(DEFAULT_STATUS_LIMIT).max(1);
@@ -190,10 +164,10 @@ pub async fn run(args: &StatusArgs, ctx: &Context) -> Result<()> {
         )
     );
 
-    let workspaces = ws_res?;
-    let issues = issues_res?;
-
-    let mut report = StatusReport { workspaces, issues };
+    let mut report = StatusReport {
+        workspaces: ws_res?,
+        issues: issues_res?,
+    };
     apply_scope_filters(
         &mut report,
         ctx.repo_override.as_deref(),
@@ -210,7 +184,7 @@ pub async fn run(args: &StatusArgs, ctx: &Context) -> Result<()> {
     let fields = args.out.fields();
     let template = args.out.template.as_deref();
 
-    crate::cmd::util::emit(&ctx.out, &report, &fields, template, || {
+    util::emit(&ctx.out, &report, &fields, template, || {
         let ws_heading = format!("Running Workspaces ({})", report.workspaces.len());
         ctx.out.line(if color {
             ws_heading.bold().to_string()
@@ -230,19 +204,19 @@ pub async fn run(args: &StatusArgs, ctx: &Context) -> Result<()> {
                     "CREATED",
                 ]);
                 for ws in &report.workspaces {
-                    let status = dash(ws.status.as_deref());
+                    let status = util::dash(ws.status.as_deref());
                     let ssh_flag = match ws.ssh {
                         Some(true) => "yes",
                         Some(false) => "no",
                         None => "-",
                     };
                     table.add_row(vec![
-                        text_cell(dash(ws.sn.as_deref())),
-                        text_cell(ws.repo_slug()),
-                        text_cell(dash(ws.branch.as_deref())),
-                        state_cell(status, color),
-                        text_cell(ssh_flag),
-                        text_cell(crate::time::format_relative(ws.create_time.as_deref())),
+                        output::text_cell(util::dash(ws.sn.as_deref())),
+                        output::text_cell(ws.repo_slug()),
+                        output::text_cell(util::dash(ws.branch.as_deref())),
+                        output::state_cell(status, color),
+                        output::text_cell(ssh_flag),
+                        output::text_cell(time::format_relative(ws.create_time.as_deref())),
                     ]);
                 }
             });
@@ -276,22 +250,18 @@ pub async fn run(args: &StatusArgs, ctx: &Context) -> Result<()> {
                         .or(issue.updated_at.as_deref())
                         .or(issue.created_at.as_deref());
                     table.add_row(vec![
-                        text_cell(issue.repo_slug()),
-                        num_cell(dash(Some(issue.number.as_str()))),
-                        text_cell(one_line(&issue.title)),
-                        text_cell(dash(issue.priority.as_deref())),
-                        text_cell(format_labels(&issue.labels)),
-                        text_cell(crate::time::format_relative(updated)),
+                        output::text_cell(issue.repo_slug()),
+                        output::num_cell(util::dash(Some(issue.number.as_str()))),
+                        output::text_cell(one_line(&issue.title)),
+                        output::text_cell(util::dash(issue.priority.as_deref())),
+                        output::text_cell(format_labels(&issue.labels)),
+                        output::text_cell(time::format_relative(updated)),
                     ]);
                 }
             });
         }
     })
 }
-
-// ---------------------------------------------------------------------------
-// Concurrent API fetchers & decoders
-// ---------------------------------------------------------------------------
 
 async fn fetch_running_workspaces(
     ctx: &Context,
@@ -314,7 +284,7 @@ async fn fetch_running_workspaces(
             ("page", page.to_string()),
             ("page_size", page_size.to_string()),
         ];
-        let raw: serde_json::Value = ctx.client.get("/workspace/list", &query).await?;
+        let raw: Value = ctx.client.get("/workspace/list", &query).await?;
         let (batch, has_more) = decode_workspace_list(raw)?;
         let got = batch.len();
         out.extend(batch);
@@ -352,11 +322,9 @@ async fn fetch_open_issues(
                 fetch_user_issues_by_filter(ctx, "assigned", limit, walk_pages, unlimited),
                 fetch_user_issues_by_filter(ctx, "created", limit, walk_pages, unlimited)
             );
-            let assigned = assigned_res?;
-            let created = created_res?;
             Ok(merge_user_issues(
-                assigned,
-                created,
+                assigned_res?,
+                created_res?,
                 (!unlimited).then_some(limit),
             ))
         }
@@ -387,7 +355,7 @@ async fn fetch_user_issues_by_filter(
             ("page", page.to_string()),
             ("page_size", page_size.to_string()),
         ];
-        let raw: serde_json::Value = ctx.client.get("/user/issues", &query).await?;
+        let raw: Value = ctx.client.get("/user/issues", &query).await?;
         let batch = decode_user_issues(raw)?;
         let got = batch.len();
         out.extend(batch);
@@ -408,12 +376,11 @@ async fn fetch_user_issues_by_filter(
     Ok(out)
 }
 
-/// Decode `dto.WorkspaceListResult` (`{"list":[...],"hasMore":...}`), while also
-/// accepting a bare JSON array `[...]` for resilience against minimal mocks.
-fn decode_workspace_list(value: serde_json::Value) -> Result<(Vec<StatusWorkspace>, Option<bool>)> {
+// Accept both the `{list, hasMore}` envelope and bare arrays from minimal servers
+fn decode_workspace_list(value: Value) -> Result<(Vec<StatusWorkspace>, Option<bool>)> {
     match value {
-        serde_json::Value::Null => Ok((Vec::new(), Some(false))),
-        serde_json::Value::Array(_) => {
+        Value::Null => Ok((Vec::new(), Some(false))),
+        Value::Array(_) => {
             let items: Vec<StatusWorkspace> =
                 serde_json::from_value(value).map_err(|e| Error::Decode {
                     what: "/workspace/list".into(),
@@ -421,7 +388,7 @@ fn decode_workspace_list(value: serde_json::Value) -> Result<(Vec<StatusWorkspac
                 })?;
             Ok((items, None))
         }
-        serde_json::Value::Object(_) => {
+        Value::Object(_) => {
             let env: WorkspaceListEnvelope =
                 serde_json::from_value(value).map_err(|e| Error::Decode {
                     what: "/workspace/list".into(),
@@ -436,16 +403,14 @@ fn decode_workspace_list(value: serde_json::Value) -> Result<(Vec<StatusWorkspac
     }
 }
 
-/// Decode `GET /user/issues` (`Vec<api.UserIssue>`), also tolerating `{list/items/data}`
-/// envelopes.
-fn decode_user_issues(value: serde_json::Value) -> Result<Vec<UserIssue>> {
+fn decode_user_issues(value: Value) -> Result<Vec<UserIssue>> {
     match value {
-        serde_json::Value::Null => Ok(Vec::new()),
-        serde_json::Value::Array(_) => serde_json::from_value(value).map_err(|e| Error::Decode {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(_) => serde_json::from_value(value).map_err(|e| Error::Decode {
             what: "/user/issues".into(),
             message: e.to_string(),
         }),
-        serde_json::Value::Object(mut map) => {
+        Value::Object(mut map) => {
             for key in ["items", "list", "data"] {
                 if let Some(arr) = map.remove(key) {
                     if arr.is_null() {
@@ -469,17 +434,12 @@ fn decode_user_issues(value: serde_json::Value) -> Result<Vec<UserIssue>> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Pure helpers
-// ---------------------------------------------------------------------------
-
-/// Merge `assigned` and `created` issue lists without duplicates, preserving order.
 fn merge_user_issues(
     assigned: Vec<UserIssue>,
     created: Vec<UserIssue>,
     limit: Option<usize>,
 ) -> Vec<UserIssue> {
-    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut seen: FxHashSet<(String, String)> = FxHashSet::default();
     let mut merged = Vec::with_capacity(assigned.len() + created.len());
 
     for issue in assigned.into_iter().chain(created) {
@@ -489,17 +449,17 @@ fn merge_user_issues(
         );
         if seen.insert(key) {
             merged.push(issue);
-            if let Some(cap) = limit {
-                if merged.len() >= cap {
-                    break;
-                }
+            if let Some(cap) = limit
+                && merged.len() >= cap
+            {
+                break;
             }
         }
     }
+
     merged
 }
 
-/// Filter workspaces and issues by `--repo`, `--org`, and `--exclude`.
 fn apply_scope_filters(
     report: &mut StatusReport,
     repo_override: Option<&str>,
@@ -514,7 +474,7 @@ fn apply_scope_filters(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| format!("{}/", s.trim_matches('/').to_ascii_lowercase()));
-    let excluded: HashSet<String> = exclude
+    let excluded: FxHashSet<String> = exclude
         .iter()
         .map(|s| s.trim().trim_end_matches('/').to_ascii_lowercase())
         .filter(|s| !s.is_empty())
@@ -522,15 +482,15 @@ fn apply_scope_filters(
 
     let keep_slug = |raw_slug: &str| -> bool {
         let slug = raw_slug.trim().trim_end_matches('/').to_ascii_lowercase();
-        if let Some(ref want) = target_repo {
-            if &slug != want {
-                return false;
-            }
+        if let Some(ref want) = target_repo
+            && &slug != want
+        {
+            return false;
         }
-        if let Some(ref prefix) = org_prefix {
-            if !slug.starts_with(prefix) {
-                return false;
-            }
+        if let Some(ref prefix) = org_prefix
+            && !slug.starts_with(prefix)
+        {
+            return false;
         }
         !excluded.contains(&slug)
     };
@@ -538,13 +498,6 @@ fn apply_scope_filters(
     if target_repo.is_some() || org_prefix.is_some() || !excluded.is_empty() {
         report.workspaces.retain(|ws| keep_slug(ws.repo_slug()));
         report.issues.retain(|iss| keep_slug(iss.repo_slug()));
-    }
-}
-
-fn dash(value: Option<&str>) -> &str {
-    match value.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(s) => s,
-        None => "-",
     }
 }
 
@@ -572,8 +525,9 @@ fn format_labels(labels: &[Label]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use clap::{CommandFactory, Parser};
+
     use super::*;
-    use clap::Parser;
 
     #[derive(Debug, Parser)]
     struct TestCli {
@@ -591,7 +545,6 @@ mod tests {
 
     #[test]
     fn status_args_have_no_clap_flag_collisions() {
-        use clap::CommandFactory;
         TestCli::command().debug_assert();
 
         let parsed = TestCli::try_parse_from([

@@ -1,27 +1,32 @@
 //! Response models for the CNB OpenAPI.
 //!
-//! Fields are typed where the platform contract is stable and marked
-//! `#[serde(default)]` where the API legitimately omits them. Everything
-//! derives `Serialize` so `--json` can emit the full payload, and every type
-//! tolerates unknown/extra fields — CNB adds fields without versioning.
+//! Types derive `Serialize` for `--json` output and tolerate omitted or extra
+//! fields because CNB evolves payloads without versioning.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
-/// Minimal author/user reference embedded in most resources.
+/// Minimal author or user reference embedded in most resources.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct User {
-    pub id: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_npc: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub freeze: Option<bool>,
 }
 
 impl User {
-    /// Best available display handle: nickname, else username, else `unknown`.
     pub fn login(&self) -> &str {
         self.username
             .as_deref()
@@ -30,37 +35,52 @@ impl User {
     }
 }
 
-/// A repository as returned by list endpoints.
+/// Repository returned by list and detail endpoints.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Repository {
-    pub id: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Value>,
     pub name: String,
     /// Full slug, e.g. `cnb/cnb-cli`.
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default, alias = "visibility_level")]
+    #[serde(alias = "visibility_level", skip_serializing_if = "Option::is_none")]
     pub visibility: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub star_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fork: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pushed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_topics")]
+    #[serde(
+        deserialize_with = "deserialize_topics",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub topics: Option<Vec<String>>,
 }
 
-/// Accept `null`, `""` (`None`), comma/whitespace-separated strings (`"a,b"`),
-/// or JSON string arrays (`["a", "b"]`) for `Repository.topics`.
+/// Accept `null`, `""` (`None`), comma/whitespace-separated strings, or string arrays.
 fn deserialize_topics<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
 where
-    D: serde::Deserializer<'de>,
+    D: Deserializer<'de>,
 {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -72,7 +92,7 @@ where
     match Option::<TopicsWire>::deserialize(deserializer)? {
         None => Ok(None),
         Some(TopicsWire::List(list)) => {
-            let cleaned: Vec<String> = list
+            let cleaned = list
                 .into_iter()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
@@ -86,25 +106,20 @@ where
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .collect();
-            if items.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(items))
-            }
+            Ok((!items.is_empty()).then_some(items))
         }
     }
 }
 
 impl Repository {
-    /// `owner/name`, falling back to `path` when the shape is unusual.
     pub fn full_name(&self) -> String {
         if !self.path.is_empty() {
             return self.path.clone();
         }
-        match self.web_url.as_deref().and_then(url_tail) {
-            Some(slug) => slug,
-            None => self.name.clone(),
-        }
+        self.web_url
+            .as_deref()
+            .and_then(url_tail)
+            .unwrap_or_else(|| self.name.clone())
     }
 
     pub fn url(&self) -> String {
@@ -114,7 +129,6 @@ impl Repository {
     }
 }
 
-/// `https://cnb.cool/foo/bar` → `foo/bar`.
 fn url_tail(web_url: &str) -> Option<String> {
     let trimmed = web_url
         .trim_end_matches('/')
@@ -124,42 +138,53 @@ fn url_tail(web_url: &str) -> Option<String> {
     let mut parts = trimmed.split('/').skip(1);
     let owner = parts.next()?;
     let name = parts.next()?;
-    if owner.is_empty() || name.is_empty() {
-        return None;
-    }
-    Some(format!("{owner}/{name}"))
+    (!owner.is_empty() && !name.is_empty()).then(|| format!("{owner}/{name}"))
 }
 
-/// Pull request list entry.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PullRequest {
-    /// PR numbers are strings in this API ("42"), not integers.
+    /// PR numbers are strings in this API (e.g. `"42"`).
     pub number: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<User>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub head: Option<PullRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<PullRef>,
     pub labels: Vec<Label>,
     pub assignees: Vec<User>,
     pub reviewers: Vec<User>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_merged: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_wip: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_force_merged: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mergeable_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub comment_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub review_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_acted_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<Repository>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_on: Option<String>,
 }
 
 impl PullRequest {
-    /// `open`, `merged`, `closed`, or `draft`.
     pub fn display_state(&self) -> &str {
         if self.is_merged == Some(true) {
             return "merged";
@@ -176,11 +201,11 @@ impl PullRequest {
     }
 
     pub fn head_ref(&self) -> &str {
-        self.head.as_ref().map(|r| r.ref_.as_str()).unwrap_or("?")
+        self.head.as_ref().map_or("?", |r| r.ref_.as_str())
     }
 
     pub fn base_ref(&self) -> &str {
-        self.base.as_ref().map(|r| r.ref_.as_str()).unwrap_or("?")
+        self.base.as_ref().map_or("?", |r| r.ref_.as_str())
     }
 }
 
@@ -189,71 +214,95 @@ impl PullRequest {
 pub struct PullRef {
     #[serde(rename = "ref")]
     pub ref_: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<Repository>,
 }
 
-/// Issue list entry.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Issue {
     pub number: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<User>,
     pub labels: Vec<Label>,
     pub assignees: Vec<User>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub comment_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_acted_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub invisible: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Label {
-    pub id: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Value>,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Comment {
-    pub id: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<User>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
 
 impl Comment {
     pub fn id_string(&self) -> String {
-        match &self.id {
-            Some(serde_json::Value::String(s)) => s.clone(),
-            Some(serde_json::Value::Number(n)) => n.to_string(),
-            _ => String::new(),
-        }
+        value_id_string(self.id.as_ref())
     }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Review {
-    pub id: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<User>,
-    /// `approve`, `comment`, `request_changes`, `pending`.
+    /// `approve`, `comment`, `request_changes`, or `pending`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
 
@@ -261,41 +310,57 @@ pub struct Review {
 #[serde(default)]
 pub struct PullFile {
     pub filename: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub additions: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub deletions: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub blob_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Release {
-    pub id: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tag_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prerelease: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_latest: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<User>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub published_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tag_commitish: Option<String>,
     pub assets: Vec<ReleaseAsset>,
 }
 
 impl Release {
     pub fn id_string(&self) -> String {
-        match &self.id {
-            Some(serde_json::Value::String(s)) => s.clone(),
-            Some(serde_json::Value::Number(n)) => n.to_string(),
-            _ => String::new(),
-        }
+        value_id_string(self.id.as_ref())
     }
 
     pub fn display_name(&self) -> &str {
@@ -307,17 +372,34 @@ impl Release {
     }
 }
 
+fn value_id_string(id: Option<&Value>) -> String {
+    match id {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReleaseAsset {
-    pub id: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub download_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub browser_download_url: Option<String>,
 }
 
@@ -325,27 +407,37 @@ pub struct ReleaseAsset {
 #[serde(default)]
 pub struct Branch {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub protected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub locked: Option<bool>,
-    pub commit: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tag {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    pub commit: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Commit {
     pub sha: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<CommitInner>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<User>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub committer: Option<User>,
 }
 
@@ -360,100 +452,126 @@ impl Commit {
     }
 
     pub fn author_name(&self) -> &str {
-        if let Some(inner) = &self.commit {
-            if let Some(name) = inner.author.as_ref().and_then(|a| a.name.as_deref()) {
-                return name;
-            }
+        if let Some(name) = self
+            .commit
+            .as_ref()
+            .and_then(|inner| inner.author.as_ref())
+            .and_then(|a| a.name.as_deref())
+        {
+            return name;
         }
-        self.author.as_ref().map(|u| u.login()).unwrap_or("unknown")
+        self.author.as_ref().map_or("unknown", User::login)
     }
 
     pub fn short_sha(&self) -> &str {
-        if self.sha.len() > 8 {
-            &self.sha[..8]
-        } else {
-            &self.sha
-        }
+        &self.sha[..self.sha.floor_char_boundary(8)]
     }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CommitInner {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<CommitPerson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub committer: Option<CommitPerson>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CommitPerson {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PipelineRun {
-    /// Build serial number, the handle used by most build endpoints.
+    /// Build serial number used by most build endpoints.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline_id: Option<String>,
-    pub build_number: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_number: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
-    #[serde(rename = "targetRef")]
+    #[serde(rename = "targetRef", skip_serializing_if = "Option::is_none")]
     pub target_ref: Option<String>,
-    #[serde(rename = "sourceRef")]
+    #[serde(rename = "sourceRef", skip_serializing_if = "Option::is_none")]
     pub source_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<i64>,
-    #[serde(rename = "createTime")]
+    #[serde(rename = "createTime", skip_serializing_if = "Option::is_none")]
     pub create_time: Option<String>,
-    #[serde(rename = "startTime")]
+    #[serde(rename = "startTime", skip_serializing_if = "Option::is_none")]
     pub start_time: Option<String>,
-    #[serde(rename = "endTime")]
+    #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
     pub end_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
-    #[serde(rename = "userName")]
+    #[serde(rename = "userName", skip_serializing_if = "Option::is_none")]
     pub user_name: Option<String>,
-    /// `dto.LogInfo` exposes the log page as `buildLogUrl`; `web_url` is kept
-    /// for other shapes that may return it.
-    #[serde(alias = "buildLogUrl")]
+    #[serde(alias = "buildLogUrl", skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub group_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nick_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub event_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source_slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline_total_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline_success_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline_fail_count: Option<i64>,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl PipelineRun {
-    /// `sn` when present, else the pipeline id, so rows are never blank.
     pub fn sn_string(&self) -> String {
-        match self.sn.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(sn) => sn.to_string(),
-            None => self
-                .pipeline_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("-")
-                .to_string(),
-        }
+        self.sn
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.pipeline_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("-")
+            .to_string()
     }
 }
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Statuses {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     pub statuses: Vec<StatusItem>,
 }
@@ -461,86 +579,119 @@ pub struct Statuses {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StatusItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sn: Option<String>,
 }
 
-/// Entry returned by the contents API; may be a file or a directory listing.
+/// Entry returned by the contents API (file or directory listing).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Content {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// `file` or `dir`.
-    #[serde(rename = "type")]
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
     pub entries: Vec<Content>,
-    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lfs_oid: Option<String>,
-    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lfs_size: Option<i64>,
-    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lfs_download_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BuildStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
-    /// Map of pipeline name → per-pipeline status detail.
-    #[serde(rename = "pipelinesStatus")]
-    pub pipelines_status: Option<serde_json::Value>,
+    #[serde(rename = "pipelinesStatus", skip_serializing_if = "Option::is_none")]
+    pub pipelines_status: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BuildStage {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<i64>,
-    #[serde(rename = "startTime")]
+    #[serde(rename = "startTime", skip_serializing_if = "Option::is_none")]
     pub start_time: Option<i64>,
-    #[serde(rename = "endTime")]
+    #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
     pub end_time: Option<i64>,
-    pub content: Vec<serde_json::Value>,
+    pub content: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StartBuild {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub success: Option<bool>,
-    #[serde(rename = "buildLogUrl")]
+    #[serde(rename = "buildLogUrl", skip_serializing_if = "Option::is_none")]
     pub build_log_url: Option<String>,
 }
 
-/// Organization / group.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Organization {
-    pub id: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remark: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub member_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sub_group_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sub_repo_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub access_role: Option<String>,
 }
 
@@ -553,10 +704,15 @@ impl Organization {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Member {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
-    pub access_level: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_level: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
 }
 
@@ -569,24 +725,31 @@ impl Member {
     }
 }
 
-/// Result of a merge request.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MergeResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub merged: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
 }
 
-/// Authenticated user, from `GET /user`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Account {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_npc: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub freeze: Option<bool>,
 }
 
@@ -599,13 +762,17 @@ impl Account {
     }
 }
 
-/// Diff between two commits, from `GET /-/git/compare/{base}...{head}`.
+/// Diff between two commits from `GET /-/git/compare/{base}...{head}`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Compare {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub total_commits: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ahead_by: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub behind_by: Option<i64>,
     pub commits: Vec<Commit>,
     pub files: Vec<PullFile>,
@@ -699,9 +866,6 @@ mod tests {
         assert!(issue.labels.is_empty());
     }
 
-    // exist because every field is Option + #[serde(default)]: a missing
-    // rename would fail silently as None rather than as a decode error.
-
     #[test]
     fn pipeline_run_reads_camel_case_wire_keys() {
         let raw = r#"{
@@ -744,8 +908,6 @@ mod tests {
 
     #[test]
     fn snake_case_models_stay_snake_case() {
-        // PRs, issues and releases are snake_case; renaming them would break
-        // them just as surely.
         let pr: PullRequest =
             serde_json::from_str(r#"{"number":"1","created_at":"t","comment_count":3}"#).unwrap();
         assert_eq!(pr.created_at.as_deref(), Some("t"));

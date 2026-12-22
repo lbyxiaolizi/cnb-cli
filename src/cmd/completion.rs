@@ -1,8 +1,11 @@
-//! `cnb completion` — generate shell completion scripts.
+//! Shell completion script generator: `cnb completion`.
+
+use std::io;
 
 use clap::{Args, ValueEnum};
-use clap_complete::{Shell as ClapShell, generate};
+use clap_complete::Shell as ClapShell;
 
+use crate::cli;
 use crate::error::Result;
 
 #[derive(Debug, Args)]
@@ -29,30 +32,30 @@ pub enum Shell {
 impl Shell {
     fn to_clap(self) -> ClapShell {
         match self {
-            Shell::Bash => ClapShell::Bash,
-            Shell::Zsh => ClapShell::Zsh,
-            Shell::Fish => ClapShell::Fish,
-            Shell::PowerShell => ClapShell::PowerShell,
-            Shell::Elvish => ClapShell::Elvish,
+            Self::Bash => ClapShell::Bash,
+            Self::Zsh => ClapShell::Zsh,
+            Self::Fish => ClapShell::Fish,
+            Self::PowerShell => ClapShell::PowerShell,
+            Self::Elvish => ClapShell::Elvish,
         }
     }
 }
 
 pub fn run(args: &CompletionArgs) -> Result<()> {
-    let mut cmd = crate::cli::build();
+    let mut cmd = cli::build();
     let name = cmd.get_name().to_string();
-    let mut out = std::io::stdout();
-    // clap_complete 4.6 exposes only the free function `generate`; per-shell
-    // `Generator` structs are not public. Descriptions ride along in the
-    // generated script when the command carries them, so both branches collapse
-    // to the same call — `--descriptions` is accepted for gh compatibility.
+    let mut out = io::stdout();
+    // clap_complete only exposes `generate`, which emits descriptions when present; `--descriptions` stays for gh compatibility
     let _ = args.descriptions;
-    generate(args.shell.to_clap(), &mut cmd, &name, &mut out);
+    clap_complete::generate(args.shell.to_clap(), &mut cmd, &name, &mut out);
+
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
+
     use super::*;
 
     #[test]
@@ -70,23 +73,21 @@ mod tests {
 
     #[test]
     fn generated_bash_script_mentions_the_binary() {
-        let mut cmd = crate::cli::build();
+        let mut cmd = cli::build();
         let mut buf = Vec::new();
-        generate(ClapShell::Bash, &mut cmd, "cnb", &mut buf);
+        clap_complete::generate(ClapShell::Bash, &mut cmd, "cnb", &mut buf);
         let script = String::from_utf8(buf).unwrap();
-        assert!(script.contains("cnb"), "script missing binary name");
-        assert!(script.contains("complete"), "not a bash completion script");
+        assert!(script.contains("cnb"));
+        assert!(script.contains("complete"));
     }
 
     #[test]
     fn shell_values_parse_from_cli_spellings() {
-        use clap::Parser;
         #[derive(Debug, Parser)]
         struct T {
             #[arg(value_enum)]
             shell: Shell,
         }
-        let t = T::parse_from(["x", "zsh"]);
-        assert_eq!(t.shell, Shell::Zsh);
+        assert_eq!(T::parse_from(["x", "zsh"]).shell, Shell::Zsh);
     }
 }

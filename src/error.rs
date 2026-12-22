@@ -1,16 +1,20 @@
 //! Error and result types for the CNB CLI.
 //!
 //! Errors carry enough structure to render an actionable message and to pick a
-//! documented exit code; they intentionally do not carry `anyhow` chains, so
-//! callers can match on the failure kind.
+//! documented exit code; callers can match on the failure kind directly.
 
-use std::fmt;
+use std::io;
+
+use serde::Deserialize;
+use serde_json::Value;
+use thiserror::Error;
 
 /// Anything that can go wrong in the CLI.
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum Error {
     /// The API returned a structured error (`{"errcode":..,"errmsg":..}`) or a
     /// bare HTTP status.
+    #[error("{}", format_api_error(*status, *code, message))]
     Api {
         status: u16,
         code: Option<i64>,
@@ -20,84 +24,64 @@ pub enum Error {
     },
 
     /// No credentials found, or credentials are unusable.
+    #[error("authentication failed: {message}")]
     Auth { message: String },
 
     /// No repository could be resolved from the current directory.
+    #[error("{message}")]
     RepoUnresolved {
         message: String,
         hint: Option<String>,
     },
 
     /// A value the user supplied could not be understood.
+    #[error("{message}")]
     Usage { message: String },
 
     /// Network level failure (DNS, TLS, connect, timeout).
-    Network { message: String, source: String },
+    #[error("{}", format_network_error(message, detail))]
+    Network { message: String, detail: String },
 
-    /// Unexpected response shape we cannot decode.
+    /// Unexpected response shape that could not be decoded.
+    #[error("could not parse CNB response for {what}: {message}")]
     Decode { what: String, message: String },
 
-    /// Local filesystem / configuration problem.
+    /// Local filesystem or configuration problem.
+    #[error("{message}: {source}")]
     Io {
         message: String,
-        source: std::io::Error,
+        #[source]
+        source: io::Error,
     },
 
     /// The user aborted an interactive prompt.
+    #[error("canceled")]
     Canceled,
 }
 
-/// Result alias with a defaulted error parameter, so call sites that want a
-/// different error type can still spell `Result<T, E>`.
+/// Result alias with a defaulted error parameter.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Api {
-                status,
-                code,
-                message,
-                ..
-            } => {
-                write!(f, "api error {status}")?;
-                if let Some(c) = code {
-                    write!(f, " (errcode {c})")?;
-                }
-                write!(f, ": {message}")
-            }
-            Error::Auth { message } => write!(f, "authentication failed: {message}"),
-            Error::RepoUnresolved { message, .. } => write!(f, "{message}"),
-            Error::Usage { message } => write!(f, "{message}"),
-            Error::Network { message, source } => {
-                write!(f, "network error: {message}")?;
-                if !source.is_empty() {
-                    write!(f, " ({source})")?;
-                }
-                Ok(())
-            }
-            Error::Decode { what, message } => {
-                write!(f, "could not parse CNB response for {what}: {message}")
-            }
-            Error::Io { message, source } => write!(f, "{message}: {source}"),
-            Error::Canceled => write!(f, "canceled"),
-        }
+fn format_api_error(status: u16, code: Option<i64>, message: &str) -> String {
+    let mut out = format!("api error {status}");
+    if let Some(c) = code {
+        out.push_str(&format!(" (errcode {c})"));
     }
+    out.push_str(&format!(": {message}"));
+    out
 }
 
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Error::Io { source, .. } => Some(source),
-            _ => None,
-        }
+fn format_network_error(message: &str, detail: &str) -> String {
+    if detail.is_empty() {
+        format!("network error: {message}")
+    } else {
+        format!("network error: {message} ({detail})")
     }
 }
 
 impl Error {
-    /// Stable, documented exit codes. `gh` uses 1 for generic failure, 2 for
-    /// usage and 4 for auth; we mirror those and add 8 for API-level failures
-    /// so scripts can distinguish "server said no" from "we messed up".
+    /// Stable, documented exit codes mirroring `gh` (1 generic, 2 usage,
+    /// 4 auth) plus 8 for API-level failures and 130 for user cancellation.
     pub fn exit_code(&self) -> i32 {
         match self {
             Error::Usage { .. } => 2,
@@ -108,7 +92,7 @@ impl Error {
         }
     }
 
-    /// Actionable next step, printed under the error message when present.
+    /// Actionable next step printed under the error message when present.
     pub fn hint(&self) -> Option<String> {
         match self {
             Error::Auth { .. } => Some("run `cnb auth login`, or set CNB_TOKEN".into()),
@@ -129,45 +113,54 @@ impl Error {
     }
 }
 
-impl From<std::io::Error> for Error {
-    fn from(e: std::io::Error) -> Self {
+impl From<io::Error> for Error {
+    fn from(source: io::Error) -> Self {
         Error::Io {
             message: "io error".into(),
-            source: e,
+            source,
         }
     }
 }
 
 impl From<serde_json::Error> for Error {
-    fn from(e: serde_json::Error) -> Self {
+    fn from(err: serde_json::Error) -> Self {
         Error::Decode {
             what: "json".into(),
-            message: e.to_string(),
+            message: err.to_string(),
         }
     }
 }
 
-impl From<serde_yaml::Error> for Error {
-    fn from(e: serde_yaml::Error) -> Self {
+impl From<serde_saphyr::Error> for Error {
+    fn from(err: serde_saphyr::Error) -> Self {
         Error::Decode {
             what: "yaml".into(),
-            message: e.to_string(),
+            message: err.to_string(),
+        }
+    }
+}
+
+impl From<serde_saphyr::ser::Error> for Error {
+    fn from(err: serde_saphyr::ser::Error) -> Self {
+        Error::Decode {
+            what: "yaml".into(),
+            message: err.to_string(),
         }
     }
 }
 
 /// Wire shape CNB uses for structured errors.
-#[derive(Debug, serde::Deserialize, Default)]
+#[derive(Debug, Deserialize, Default)]
 pub struct ApiErrorShape {
-    pub errcode: Option<serde_json::Value>,
+    pub errcode: Option<Value>,
     pub errmsg: Option<String>,
 }
 
 impl ApiErrorShape {
     pub fn code_i64(&self) -> Option<i64> {
         match self.errcode.as_ref()? {
-            serde_json::Value::Number(n) => n.as_i64(),
-            serde_json::Value::String(s) => s.parse().ok(),
+            Value::Number(n) => n.as_i64(),
+            Value::String(s) => s.parse().ok(),
             _ => None,
         }
     }

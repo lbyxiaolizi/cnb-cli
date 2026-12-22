@@ -1,21 +1,15 @@
-//! `cnb git-credential` — Git Credential Helper for CNB HTTPS remotes.
+//! Git credential helper for CNB HTTPS remotes: `cnb git-credential`.
 //!
-//! Configure it the same way the official CLI documents:
-//!
-//! ```text
-//! git config --global credential.https://cnb.cool.helper "!cnb git-credential"
-//! git config --global credential.https://cnb.cool.useHttpPath true
-//! ```
-//!
-//! CNB authenticates HTTPS with the fixed username `cnb` and the access token
-//! as the password. To prevent leaking `CNB_TOKEN` when registered as a global
-//! credential helper, requests targeting unrecognized hosts are rejected.
+//! Rejects unrecognized hosts so environment tokens (`CNB_TOKEN`) are never
+//! leaked to third-party git remotes.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::env;
+use std::io::{self, Read, Write};
 
 use clap::{Args, Subcommand};
 
+use crate::auth::Auth;
 use crate::config::{self, Config};
 use crate::error::{Error, Result};
 
@@ -50,7 +44,7 @@ pub struct CredentialRequest {
 
 impl CredentialRequest {
     pub fn parse(input: &str) -> Self {
-        let mut req = CredentialRequest::default();
+        let mut req = Self::default();
         for line in input.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -65,12 +59,12 @@ impl CredentialRequest {
                 _ => {}
             }
         }
+
         req
     }
 }
 
-/// Verify whether `requested_host` is an allowed CNB host so environment tokens
-/// (`CNB_TOKEN`) are never leaked to arbitrary third-party git remotes.
+/// Return `true` when `requested_host` is an allowed CNB host.
 pub fn is_allowed_cnb_host(
     requested_host: &str,
     configured_host: &str,
@@ -96,30 +90,29 @@ pub fn is_allowed_cnb_host(
             return true;
         }
     }
+
     false
 }
 
 pub async fn run(args: &GitCredentialArgs) -> Result<()> {
     match &args.command {
         GitCredentialCommand::Get => get().await,
-        // Tokens live in the credential store, not in git's, so storing and
-        // erasing are deliberately no-ops that still exit 0.
-        GitCredentialCommand::Store => Ok(()),
-        GitCredentialCommand::Erase => Ok(()),
+        // Tokens live in CNB's credential store, so store/erase are no-ops
+        GitCredentialCommand::Store | GitCredentialCommand::Erase => Ok(()),
     }
 }
 
 async fn get() -> Result<()> {
     let mut input = String::new();
-    std::io::stdin()
+    io::stdin()
         .read_to_string(&mut input)
-        .map_err(|e| Error::Io {
+        .map_err(|source| Error::Io {
             message: "could not read the credential request".into(),
-            source: e,
+            source,
         })?;
     let request = CredentialRequest::parse(&input);
 
-    // Refuse non-HTTPS transports (except localhost HTTP in local test setups).
+    // Allow plain HTTP only for localhost test servers
     if let Some(protocol) = &request.protocol {
         let is_local_http = protocol == "http"
             && request
@@ -135,7 +128,7 @@ async fn get() -> Result<()> {
 
     let mut cfg = Config::load()?;
     let authed_hosts = config::known_authenticated_hosts().unwrap_or_default();
-    let api_ep = std::env::var("CNB_API_ENDPOINT").ok();
+    let api_ep = env::var("CNB_API_ENDPOINT").ok();
 
     if let Some(raw_host) = request
         .host
@@ -146,8 +139,7 @@ async fn get() -> Result<()> {
         if !is_allowed_cnb_host(raw_host, &cfg.host, &authed_hosts, api_ep.as_deref()) {
             return Err(Error::Auth {
                 message: format!(
-                    "refusing to supply CNB credentials to unrecognized host \"{raw_host}\" \
-                     (run `cnb auth login --hostname {raw_host}` first)"
+                    "refusing to supply CNB credentials to unrecognized host \"{raw_host}\" (run `cnb auth login --hostname {raw_host}` first)"
                 ),
             });
         }
@@ -163,7 +155,7 @@ async fn get() -> Result<()> {
         .unwrap_or(cfg.host.as_str())
         .to_string();
 
-    let auth = crate::auth::Auth::new(cfg, false);
+    let auth = Auth::new(cfg, false);
     let resolved = auth.resolve_fresh().await?;
 
     let mut out: BTreeMap<&str, String> = BTreeMap::new();
@@ -176,10 +168,11 @@ async fn get() -> Result<()> {
     for (key, value) in out {
         text.push_str(&format!("{key}={value}\n"));
     }
-    let stdout = std::io::stdout();
+    let stdout = io::stdout();
     let mut lock = stdout.lock();
     lock.write_all(text.as_bytes())?;
     lock.flush()?;
+
     Ok(())
 }
 
@@ -188,20 +181,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_a_git_credential_request() {
-        let input = "protocol=https\nhost=cnb.cool\npath=cnb/cnb-cli.git\n\n";
-        let req = CredentialRequest::parse(input);
+    fn parses_a_git_credential_request_and_ignores_unknown_keys() {
+        let req =
+            CredentialRequest::parse("protocol=https\nhost=cnb.cool\npath=cnb/cnb-cli.git\n\n");
         assert_eq!(req.protocol.as_deref(), Some("https"));
         assert_eq!(req.host.as_deref(), Some("cnb.cool"));
         assert_eq!(req.path.as_deref(), Some("cnb/cnb-cli.git"));
         assert_eq!(req.username, None);
-    }
 
-    #[test]
-    fn ignores_blank_lines_and_unknown_keys() {
-        let req = CredentialRequest::parse("\nfoo=bar\nprotocol=https\n");
-        assert_eq!(req.protocol.as_deref(), Some("https"));
-        assert_eq!(req.password, None);
+        let partial = CredentialRequest::parse("\nfoo=bar\nprotocol=https\n");
+        assert_eq!(partial.protocol.as_deref(), Some("https"));
+        assert_eq!(partial.password, None);
     }
 
     #[test]
@@ -227,7 +217,6 @@ mod tests {
             Some("https://api.staging.cnb.local")
         ));
 
-        // Unrecognized hosts MUST be rejected even when CNB_TOKEN is set.
         assert!(!is_allowed_cnb_host(
             "github.com",
             "cnb.cool",

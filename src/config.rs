@@ -8,35 +8,37 @@
 //! ~/.cnb/known_hosts    # managed SSH host key for CNB cloud-native workspaces
 //! ```
 //!
-//! `~/.cnb/token` uses the exact multi-host `{"auths": {"<host>": {...}}}` JSON
+//! `~/.cnb/token` uses the multi-host `{"auths": {"<host>": {...}}}` JSON
 //! envelope written by `@cnbcool/cnb-cli@1.25+`, while transparently reading
 //! older flat JSON credentials, bare plaintext token files, and legacy
 //! `~/.cnb/token-<host>` files.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::{env, fs, io, process};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::time;
 
 pub const DEFAULT_HOST: &str = "cnb.cool";
 pub const DEFAULT_API: &str = "https://api.cnb.cool";
-/// Public OAuth2 client id used by the official `cnb` CLI, verified against
-/// `POST https://cnb.cool/oauth2/device/auth`.
+/// Public OAuth2 client id used by the official `cnb` CLI.
 pub const DEFAULT_CLIENT_ID: &str = "cnb_cli";
 
 fn state_dir() -> Result<PathBuf> {
     let home = dirs::home_dir().ok_or_else(|| Error::Io {
         message: "could not determine home directory".into(),
-        source: std::io::Error::new(std::io::ErrorKind::NotFound, "$HOME is unset"),
+        source: io::Error::new(io::ErrorKind::NotFound, "$HOME is unset"),
     })?;
     Ok(home.join(".cnb"))
 }
 
 /// Overridable for tests via `CNB_CONFIG_DIR`.
 pub fn config_dir() -> Result<PathBuf> {
-    if let Ok(dir) = std::env::var("CNB_CONFIG_DIR") {
+    if let Ok(dir) = env::var("CNB_CONFIG_DIR") {
         let p = PathBuf::from(dir);
         if !p.as_os_str().is_empty() {
             return Ok(p);
@@ -49,7 +51,7 @@ pub fn config_path() -> Result<PathBuf> {
     Ok(config_dir()?.join("config.yml"))
 }
 
-/// Shared multi-host credential file (`~/.cnb/token`), matching official `@cnbcool/cnb-cli`.
+/// Shared multi-host credential file (`~/.cnb/token`).
 pub fn token_path(_host: &str) -> Result<PathBuf> {
     primary_token_path()
 }
@@ -67,7 +69,7 @@ fn legacy_token_path(host: &str) -> Result<Option<PathBuf>> {
     Ok(Some(config_dir()?.join(format!("token-{safe}"))))
 }
 
-/// Normalize a CNB platform or API host into its canonical host[:port] key.
+/// Normalize a CNB platform or API host into its canonical `host[:port]` key.
 ///
 /// Examples:
 /// * `"https://cnb.cool/"` -> `"cnb.cool"`
@@ -94,56 +96,62 @@ pub fn normalize_host(raw: &str) -> String {
         .to_string()
 }
 
-// ---------------------------------------------------------------------------
-// Workspace compute + image reuse profiles
-// ---------------------------------------------------------------------------
+fn canonical_host_or_default(host: &str) -> String {
+    let norm = normalize_host(host);
+    if norm.is_empty() {
+        DEFAULT_HOST.to_string()
+    } else {
+        norm
+    }
+}
 
-/// Reusable cloud-native workspace compute & container image preset stored in
-/// `~/.cnb/config.yml` under `profiles.<name>`.
+/// Reusable cloud-native workspace compute and image preset stored under
+/// `profiles.<name>` in `~/.cnb/config.yml`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct WorkspaceProfile {
     /// Prebuilt container image (e.g. `docker.cnb.cool/org/repo/dev-env:latest` or `@repo:tag`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
 
     /// Repository-relative Dockerfile for content-hashed `docker.build` reuse.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dockerfile: Option<String>,
 
     /// Files participating in `docker.build.by` / `versionBy` cache key calculation.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cache_by: Vec<String>,
 
     /// Node cache volume declarations (`docker.volumes`, e.g. `/root/.cargo:copy-on-write`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<String>,
 
     /// Node architecture (`amd64` or `arm64`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub arch: Option<String>,
 
     /// Requested CPU cores (`1..=64` on amd64, `1..=16` on arm64).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cpus: Option<u32>,
 
     /// Enable GPU runner (`true` -> `cnb:arch:amd64:gpu`, or explicit `"l40"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu: Option<String>,
 
     /// Inject Docker-in-Docker service (`services: [docker]`).
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "is_false")]
     pub dind: bool,
 
     /// Idle keep-alive timeout (`keepAliveTimeout`, e.g. `30m`, `2h`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_alive: Option<String>,
 
     /// Preferred IDE client to launch (`vscode`, `cursor`, `zed`, `antigravity`, `web`, ...).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ide: Option<String>,
 
     /// Environment variables passed to the workspace pipeline.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
 }
 
@@ -151,70 +159,72 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-// ---------------------------------------------------------------------------
-// config.yml
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Config {
     /// Hostname of the CNB instance, e.g. `cnb.cool`.
-    #[serde(default = "default_host")]
     pub host: String,
 
     /// Browser used by `cnb auth login`; empty means auto-detect.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub browser: Option<String>,
 
     /// Protocol for git operations; CNB only supports https.
-    #[serde(default = "default_git_protocol")]
     pub git_protocol: String,
 
     /// Editor invoked for bodies/titles, e.g. `vim`. Falls back to `$EDITOR`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
 
     /// Default pager; empty disables paging.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pager: Option<String>,
 
-    /// When true, non-TTY output omits ANSI colour.
-    #[serde(default)]
+    /// Default output format (`table` or `json`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+
+    /// When true, output omits ANSI color.
     pub no_color: bool,
 
-    /// Named workspace compute & image reuse presets.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// Named workspace compute and image reuse presets.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<String, WorkspaceProfile>,
 
-    /// Extra user keys, preserved verbatim on write.
+    /// Extra user keys preserved verbatim on write.
     #[serde(flatten)]
-    pub extra: BTreeMap<String, serde_json::Value>,
+    pub extra: BTreeMap<String, Value>,
 }
 
-fn default_host() -> String {
-    DEFAULT_HOST.to_string()
-}
-
-fn default_git_protocol() -> String {
-    "https".to_string()
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            host: DEFAULT_HOST.to_string(),
+            browser: None,
+            git_protocol: "https".to_string(),
+            editor: None,
+            pager: None,
+            format: None,
+            no_color: false,
+            profiles: BTreeMap::new(),
+            extra: BTreeMap::new(),
+        }
+    }
 }
 
 impl Config {
-    /// Config with env-var overrides applied. `CNB_HOST` wins over the file.
+    /// Load configuration with env-var overrides applied (`CNB_HOST` wins).
     pub fn load() -> Result<Self> {
         let mut cfg = read_config_file()?.unwrap_or_default();
-        if let Ok(host) = std::env::var("CNB_HOST") {
+        if let Ok(host) = env::var("CNB_HOST") {
             let norm = normalize_host(&host);
             if !norm.is_empty() {
                 cfg.host = norm;
             }
         }
-        if cfg.host.trim().is_empty() {
-            cfg.host = DEFAULT_HOST.to_string();
-        } else {
-            cfg.host = normalize_host(&cfg.host);
-        }
+        cfg.host = canonical_host_or_default(&cfg.host);
         if cfg.git_protocol.is_empty() {
-            cfg.git_protocol = default_git_protocol();
+            cfg.git_protocol = "https".to_string();
         }
         Ok(cfg)
     }
@@ -222,7 +232,7 @@ impl Config {
     /// API base URL derived from the configured host, overridable by
     /// `CNB_API_ENDPOINT`.
     pub fn api_endpoint(&self) -> String {
-        if let Ok(ep) = std::env::var("CNB_API_ENDPOINT") {
+        if let Ok(ep) = env::var("CNB_API_ENDPOINT") {
             let ep = ep.trim().trim_end_matches('/');
             if !ep.is_empty() {
                 return ep.to_string();
@@ -239,7 +249,7 @@ impl Config {
 
     /// Web origin, e.g. `https://cnb.cool`.
     pub fn base_url(&self) -> String {
-        if let Ok(ep) = std::env::var("CNB_API_ENDPOINT") {
+        if let Ok(ep) = env::var("CNB_API_ENDPOINT") {
             let ep = ep.trim().trim_end_matches('/');
             if let Some(rest) = ep.strip_prefix("https://api.") {
                 return format!("https://{rest}");
@@ -257,18 +267,29 @@ impl Config {
         format!("https://{}", self.host)
     }
 
-    /// Where the browser must go to complete a device authorization.
+    /// Where the browser goes to complete a device authorization.
     pub fn oauth_base(&self) -> String {
         self.base_url()
     }
 
     pub fn save(&self) -> Result<()> {
         let path = config_path()?;
-        let body = serde_yaml::to_string(self).map_err(|e| Error::Decode {
+        let body = serde_saphyr::to_string(self).map_err(|err| Error::Decode {
             what: "config".into(),
-            message: e.to_string(),
+            message: err.to_string(),
         })?;
         write_private_atomic(&path, &body)
+    }
+}
+
+/// Parse an output format string (`table` or `json`)
+pub fn parse_output_format(raw: &str) -> Result<crate::output::Format> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "table" => Ok(crate::output::Format::Table),
+        "json" => Ok(crate::output::Format::Json),
+        other => Err(Error::Usage {
+            message: format!("invalid output format \"{other}\": expected \"table\" or \"json\""),
+        }),
     }
 }
 
@@ -277,22 +298,17 @@ fn read_config_file() -> Result<Option<Config>> {
     if !path.exists() {
         return Ok(None);
     }
-    let raw = std::fs::read_to_string(&path)?;
+    let raw = fs::read_to_string(&path)?;
     if raw.trim().is_empty() {
         return Ok(None);
     }
-    let cfg: Config = serde_yaml::from_str(&raw).map_err(|e| Error::Decode {
+    let cfg: Config = serde_saphyr::from_str(&raw).map_err(|err| Error::Decode {
         what: format!("config file {}", path.display()),
-        message: e.to_string(),
+        message: err.to_string(),
     })?;
     Ok(Some(cfg))
 }
 
-// ---------------------------------------------------------------------------
-// credentials (`~/.cnb/token` multi-host `auths` store)
-// ---------------------------------------------------------------------------
-
-/// Multi-host envelope written by `@cnbcool/cnb-cli@1.25+`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct TokenFileEnvelope {
     #[serde(default)]
@@ -318,8 +334,7 @@ pub struct Credential {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
 
-    /// Origin this token was issued for, e.g. `https://cnb.cool`. The official
-    /// `@cnbcool/cnb-cli` uses this field to infer the owning host.
+    /// Origin this token was issued for, used by `@cnbcool/cnb-cli` to infer the owning host.
     #[serde(default = "default_platform_url")]
     pub platform_url: String,
 
@@ -327,11 +342,11 @@ pub struct Credential {
     #[serde(default = "default_client_id")]
     pub client_id: String,
 
-    /// Login or API URL cached at login time. Written by the official CLI.
+    /// Login or API URL cached at login time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_host: Option<String>,
 
-    /// Cached display name, refreshed by `cnb auth status`.
+    /// Cached display name refreshed by `cnb auth status`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<String>,
 }
@@ -345,12 +360,10 @@ fn default_client_id() -> String {
 }
 
 impl Credential {
-    /// True when `expires_at` is known and within `leeway` seconds of now.
+    /// True when `expires_at` is known and within `leeway_secs` seconds of now.
     pub fn is_expired(&self, leeway_secs: i64) -> bool {
-        match self.expires_at {
-            Some(ts) => now_secs() + leeway_secs >= ts,
-            None => false,
-        }
+        self.expires_at
+            .is_some_and(|ts| time::now_secs() + leeway_secs >= ts)
     }
 
     pub fn can_refresh(&self) -> bool {
@@ -360,30 +373,16 @@ impl Credential {
     }
 
     fn inferred_host(&self) -> Option<String> {
-        for candidate in [Some(self.platform_url.as_str()), self.login_host.as_deref()]
+        [Some(self.platform_url.as_str()), self.login_host.as_deref()]
             .into_iter()
             .flatten()
-        {
-            let norm = normalize_host(candidate);
-            if !norm.is_empty() {
-                return Some(norm);
-            }
-        }
-        None
+            .map(normalize_host)
+            .find(|norm| !norm.is_empty())
     }
 }
 
-pub(crate) fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-/// Parse a token file payload supporting:
-/// 1. Multi-host `{"auths": {"cnb.cool": {...}}}` (official CLI v1.25+)
-/// 2. Legacy flat `{"access_token": "...", ...}`
-/// 3. Bare plaintext token string
+/// Parse a token file supporting the v1.25+ multi-host `auths` envelope,
+/// legacy flat JSON objects, and bare plaintext token strings.
 fn parse_token_store_str(
     raw: &str,
     path: &Path,
@@ -394,12 +393,7 @@ fn parse_token_store_str(
         return Ok(BTreeMap::new());
     }
     if !trimmed.starts_with('{') {
-        let host = normalize_host(fallback_host);
-        let host = if host.is_empty() {
-            DEFAULT_HOST.to_string()
-        } else {
-            host
-        };
+        let host = canonical_host_or_default(fallback_host);
         let mut map = BTreeMap::new();
         map.insert(
             host.clone(),
@@ -418,44 +412,31 @@ fn parse_token_store_str(
         return Ok(map);
     }
 
-    let value: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| Error::Decode {
+    let decode_err = |err: serde_json::Error| Error::Decode {
         what: format!("credential file {}", path.display()),
-        message: e.to_string(),
-    })?;
+        message: err.to_string(),
+    };
+    let value: Value = serde_json::from_str(trimmed).map_err(decode_err)?;
 
-    if let Some(auths_val) = value.get("auths") {
-        if auths_val.is_object() {
-            let raw_map: BTreeMap<String, Credential> = serde_json::from_value(auths_val.clone())
-                .map_err(|e| Error::Decode {
-                what: format!("credential file {}", path.display()),
-                message: e.to_string(),
-            })?;
-            let mut normalized = BTreeMap::new();
-            for (k, v) in raw_map {
+    if let Some(auths_val) = value.get("auths").filter(|v| v.is_object()) {
+        let raw_map: BTreeMap<String, Credential> =
+            serde_json::from_value(auths_val.clone()).map_err(decode_err)?;
+        let normalized = raw_map
+            .into_iter()
+            .filter_map(|(k, v)| {
                 let hk = normalize_host(&k);
-                if !hk.is_empty() && !v.access_token.trim().is_empty() {
-                    normalized.insert(hk, v);
-                }
-            }
-            return Ok(normalized);
-        }
+                (!hk.is_empty() && !v.access_token.trim().is_empty()).then_some((hk, v))
+            })
+            .collect();
+        return Ok(normalized);
     }
 
-    // Legacy single-credential object.
-    let cred: Credential = serde_json::from_value(value).map_err(|e| Error::Decode {
-        what: format!("credential file {}", path.display()),
-        message: e.to_string(),
-    })?;
+    let cred: Credential = serde_json::from_value(value).map_err(decode_err)?;
     let mut map = BTreeMap::new();
     if !cred.access_token.trim().is_empty() {
         let host = cred
             .inferred_host()
-            .unwrap_or_else(|| normalize_host(fallback_host));
-        let host = if host.is_empty() {
-            DEFAULT_HOST.to_string()
-        } else {
-            host
-        };
+            .unwrap_or_else(|| canonical_host_or_default(fallback_host));
         map.insert(host, cred);
     }
     Ok(map)
@@ -467,7 +448,7 @@ pub fn load_all_credentials() -> Result<BTreeMap<String, Credential>> {
     if !path.exists() {
         return Ok(BTreeMap::new());
     }
-    let raw = std::fs::read_to_string(&path)?;
+    let raw = fs::read_to_string(&path)?;
     parse_token_store_str(&raw, &path, DEFAULT_HOST)
 }
 
@@ -477,39 +458,27 @@ pub fn known_authenticated_hosts() -> Result<Vec<String>> {
 }
 
 pub fn load_credential(host: &str) -> Result<Option<Credential>> {
-    let norm = normalize_host(host);
-    let target = if norm.is_empty() {
-        DEFAULT_HOST.to_string()
-    } else {
-        norm
-    };
-
+    let target = canonical_host_or_default(host);
     let store = load_all_credentials()?;
     if let Some(cred) = store.get(&target) {
         return Ok(Some(cred.clone()));
     }
 
-    // Fallback to legacy `~/.cnb/token-<host>` written by older Rust builds.
-    if let Some(legacy) = legacy_token_path(&target)? {
-        if legacy.exists() {
-            let raw = std::fs::read_to_string(&legacy)?;
-            let mut legacy_map = parse_token_store_str(&raw, &legacy, &target)?;
-            if let Some(cred) = legacy_map.remove(&target) {
-                return Ok(Some(cred));
-            }
+    // Fallback to legacy `~/.cnb/token-<host>` files from older builds.
+    if let Some(legacy) = legacy_token_path(&target)?
+        && legacy.exists()
+    {
+        let raw = fs::read_to_string(&legacy)?;
+        let mut legacy_map = parse_token_store_str(&raw, &legacy, &target)?;
+        if let Some(cred) = legacy_map.remove(&target) {
+            return Ok(Some(cred));
         }
     }
     Ok(None)
 }
 
 pub fn save_credential(host: &str, cred: &Credential) -> Result<()> {
-    let norm = normalize_host(host);
-    let target = if norm.is_empty() {
-        DEFAULT_HOST.to_string()
-    } else {
-        norm
-    };
-
+    let target = canonical_host_or_default(host);
     let mut store = load_all_credentials().unwrap_or_default();
     let mut entry = cred.clone();
     if entry.platform_url.trim().is_empty() {
@@ -524,13 +493,7 @@ pub fn save_credential(host: &str, cred: &Credential) -> Result<()> {
 }
 
 pub fn delete_credential(host: &str) -> Result<bool> {
-    let norm = normalize_host(host);
-    let target = if norm.is_empty() {
-        DEFAULT_HOST.to_string()
-    } else {
-        norm
-    };
-
+    let target = canonical_host_or_default(host);
     let mut removed = false;
     let path = primary_token_path()?;
     if path.exists() {
@@ -538,7 +501,7 @@ pub fn delete_credential(host: &str) -> Result<bool> {
         if store.remove(&target).is_some() {
             removed = true;
             if store.is_empty() {
-                std::fs::remove_file(&path)?;
+                fs::remove_file(&path)?;
             } else {
                 let envelope = TokenFileEnvelope { auths: store };
                 write_private_atomic(&path, &serde_json::to_string_pretty(&envelope)?)?;
@@ -546,11 +509,11 @@ pub fn delete_credential(host: &str) -> Result<bool> {
         }
     }
 
-    if let Some(legacy) = legacy_token_path(&target)? {
-        if legacy.exists() {
-            std::fs::remove_file(&legacy)?;
-            removed = true;
-        }
+    if let Some(legacy) = legacy_token_path(&target)?
+        && legacy.exists()
+    {
+        fs::remove_file(&legacy)?;
+        removed = true;
     }
     Ok(removed)
 }
@@ -562,28 +525,27 @@ pub fn delete_all_credentials() -> Result<usize> {
         return Ok(0);
     }
     let count = load_all_credentials().map(|m| m.len()).unwrap_or(1);
-    std::fs::remove_file(&path)?;
+    fs::remove_file(&path)?;
     Ok(count)
 }
 
 fn write_private_atomic(path: &Path, body: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent)?;
     }
     let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("state");
-    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, body)?;
+    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", process::id()));
+    fs::write(&tmp, body)?;
     set_private(&tmp);
-    std::fs::rename(&tmp, path)?;
+    fs::rename(&tmp, path)?;
     set_private(path);
     Ok(())
 }
 
-/// Best-effort `chmod 600`; ignored on platforms without unix permissions.
 #[cfg(unix)]
 fn set_private(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
 }
 
 #[cfg(not(unix))]
@@ -613,13 +575,34 @@ mod tests {
             git_protocol: "https".into(),
             editor: Some("vim".into()),
             pager: None,
+            format: None,
             no_color: true,
             profiles,
             extra: BTreeMap::new(),
         };
-        let yaml = serde_yaml::to_string(&cfg).unwrap();
-        let back: Config = serde_yaml::from_str(&yaml).unwrap();
+        let yaml = serde_saphyr::to_string(&cfg).unwrap();
+        let back: Config = serde_saphyr::from_str(&yaml).unwrap();
         assert_eq!(cfg, back);
+    }
+
+    #[test]
+    fn parse_output_format_accepts_table_and_json() {
+        assert_eq!(
+            parse_output_format("table").unwrap(),
+            crate::output::Format::Table
+        );
+        assert_eq!(
+            parse_output_format(" JSON ").unwrap(),
+            crate::output::Format::Json
+        );
+        assert!(parse_output_format("xml").is_err());
+    }
+
+    #[test]
+    fn empty_yaml_deserializes_to_default_config() {
+        let cfg: Config = serde_saphyr::from_str("").unwrap_or_default();
+        assert_eq!(cfg.host, DEFAULT_HOST);
+        assert_eq!(cfg.git_protocol, "https");
     }
 
     #[test]
@@ -647,7 +630,7 @@ mod tests {
         let cred = Credential {
             access_token: "t".into(),
             refresh_token: Some("r".into()),
-            expires_at: Some(now_secs() + 600),
+            expires_at: Some(time::now_secs() + 600),
             token_type: None,
             scope: None,
             platform_url: "https://cnb.cool".into(),
@@ -693,12 +676,10 @@ mod tests {
         assert_eq!(map["cnb.cool"].access_token, "tok_main");
         assert_eq!(map["cnb.corp.internal:8080"].access_token, "tok_corp");
 
-        // Legacy flat JSON object
         let flat = r#"{"access_token":"legacy_tok","platform_url":"https://priv.example.com"}"#;
         let flat_map = parse_token_store_str(flat, Path::new("token"), DEFAULT_HOST).unwrap();
         assert_eq!(flat_map["priv.example.com"].access_token, "legacy_tok");
 
-        // Bare plaintext token
         let bare_map =
             parse_token_store_str("bare_secret\n", Path::new("token"), DEFAULT_HOST).unwrap();
         assert_eq!(bare_map["cnb.cool"].access_token, "bare_secret");

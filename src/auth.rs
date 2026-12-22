@@ -1,31 +1,33 @@
-//! Authentication: token resolution, OAuth2 device flow, refresh.
+//! Authentication: token resolution, OAuth2 device flow, and refresh.
 //!
 //! Token priority:
 //!
 //! 1. `CNB_TOKEN` — explicit override (CI or user shell).
 //! 2. `CNB_TOKEN_FOR_CODEBUDDY` — injected by hosted dev environments.
 //! 3. `~/.cnb/token` (`auths[<host>]`) shared with `@cnbcool/cnb-cli`.
-//!
-//! Device flow endpoints (RFC 8628):
-//! * `POST /oauth2/device/auth` with `client_id` → codes
-//! * `POST /oauth2/token` with
-//!   `grant_type=urn:ietf:params:oauth:grant-type:device_code` → token
-//! * `POST /oauth2/token` with `grant_type=refresh_token` → renewed token
 
-use std::collections::HashMap;
+use std::process::Command;
+use std::time::Duration;
+use std::{env, fmt};
 
+use reqwest::{Client as HttpClient, StatusCode};
+use rustc_hash::FxHashMap;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tokio::time::Instant;
 
+use crate::api::client;
 use crate::config::{self, Config, Credential};
 use crate::error::{Error, Result};
+use crate::time;
 
-/// Treat a token as expired this many seconds before its nominal expiry, so an
-/// in-flight request cannot race the deadline.
 const EXPIRY_LEEWAY_SECS: i64 = 60;
-/// Device code lifetime is ~10 min; stop polling shortly before that.
 const MAX_POLL_SECS: u64 = 600;
-/// Default poll interval when the server does not specify one.
 const DEFAULT_INTERVAL_SECS: u64 = 5;
+
+/// Grant type constant mandated by RFC 8628 for the device flow.
+pub const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 /// Where the active token came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,8 +40,8 @@ pub enum TokenSource {
     Keyring,
 }
 
-impl std::fmt::Display for TokenSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for TokenSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = match self {
             TokenSource::Env => "CNB_TOKEN",
             TokenSource::CodeBuddy => "CNB_TOKEN_FOR_CODEBUDDY",
@@ -69,29 +71,21 @@ impl Auth {
         Self { cfg, debug }
     }
 
-    #[allow(dead_code)]
-    pub fn host(&self) -> &str {
-        &self.cfg.host
-    }
-
-    /// Resolve the token to send, without side effects.
+    /// Resolve the token to send without side effects.
     pub fn resolve(&self) -> Result<ResolvedToken> {
-        if let Ok(t) = std::env::var("CNB_TOKEN") {
-            if !t.trim().is_empty() {
-                return Ok(ResolvedToken {
-                    token: t.trim().to_string(),
-                    source: TokenSource::Env,
-                    credential: None,
-                });
-            }
-        }
-        if let Ok(t) = std::env::var("CNB_TOKEN_FOR_CODEBUDDY") {
-            if !t.trim().is_empty() {
-                return Ok(ResolvedToken {
-                    token: t.trim().to_string(),
-                    source: TokenSource::CodeBuddy,
-                    credential: None,
-                });
+        for (var, source) in [
+            ("CNB_TOKEN", TokenSource::Env),
+            ("CNB_TOKEN_FOR_CODEBUDDY", TokenSource::CodeBuddy),
+        ] {
+            if let Ok(token) = env::var(var) {
+                let token = token.trim();
+                if !token.is_empty() {
+                    return Ok(ResolvedToken {
+                        token: token.to_string(),
+                        source,
+                        credential: None,
+                    });
+                }
             }
         }
         match config::load_credential(&self.cfg.host)? {
@@ -106,10 +100,7 @@ impl Auth {
         }
     }
 
-    /// Resolve a token, refreshing it first when it is about to expire.
-    ///
-    /// Refresh only happens for file-backed credentials; an env token is the
-    /// user's explicit choice and is returned untouched.
+    /// Resolve a token, refreshing file-backed credentials when close to expiry.
     pub async fn resolve_fresh(&self) -> Result<ResolvedToken> {
         let resolved = self.resolve()?;
         let Some(cred) = resolved.credential.clone() else {
@@ -146,7 +137,7 @@ impl Auth {
             self.cfg.oauth_base()
         };
         let url = format!("{base}/oauth2/token");
-        let mut form = HashMap::new();
+        let mut form = FxHashMap::default();
         form.insert("grant_type", "refresh_token".to_string());
         form.insert("refresh_token", refresh_token.clone());
         form.insert("client_id", cred.client_id.clone());
@@ -169,7 +160,7 @@ impl Auth {
         let mut next = cred.clone();
         next.access_token = resp.access_token;
         next.refresh_token = Some(resp.refresh_token.unwrap_or(refresh_token));
-        next.expires_at = resp.expires_in.map(|s| config::now_secs() + s);
+        next.expires_at = resp.expires_in.map(|s| time::now_secs() + s);
         if let Some(tt) = resp.token_type {
             next.token_type = Some(tt);
         }
@@ -182,29 +173,21 @@ impl Auth {
 
     /// Revoke the token at the provider, then drop the local credential.
     pub async fn logout(&self) -> Result<bool> {
-        let cred = match config::load_credential(&self.cfg.host)? {
-            Some(c) => c,
-            None => return Ok(false),
+        let Some(cred) = config::load_credential(&self.cfg.host)? else {
+            return Ok(false);
         };
         let url = format!("{}/oauth2/revoke", self.cfg.oauth_base());
-        let mut form = HashMap::new();
+        let mut form = FxHashMap::default();
         form.insert("token", cred.access_token.clone());
         form.insert("client_id", cred.client_id.clone());
-        // Revocation is best-effort: a network failure must not leave the user
-        // logged in on disk with no way out.
-        let _: std::result::Result<serde_json::Value, Error> =
-            post_form(&url, &form, self.debug).await;
+        // Best-effort revocation so network errors never trap the user logged in on disk
+        let _: std::result::Result<Value, Error> = post_form(&url, &form, self.debug).await;
         config::delete_credential(&self.cfg.host)
     }
 }
 
-// ---------------------------------------------------------------------------
-// device flow
-// ---------------------------------------------------------------------------
-
 /// Step 1 response from `/oauth2/device/auth`.
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
 pub struct DeviceCode {
     pub device_code: String,
     pub user_code: String,
@@ -233,8 +216,7 @@ impl DeviceCode {
     }
 }
 
-/// Token endpoint response; handles both HTTP 200 and RFC 8628 HTTP 400 error
-/// payloads (`{"error":"authorization_pending"}`, `{"error":"slow_down"}`, etc.).
+/// Token endpoint response covering both HTTP 200 and RFC 8628 HTTP 400 errors.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct TokenResponse {
@@ -248,7 +230,6 @@ pub struct TokenResponse {
 }
 
 impl TokenResponse {
-    /// Convert an error-flavoured response into a typed error, if it is one.
     pub fn into_result(self) -> std::result::Result<Self, (String, String)> {
         match self.error {
             Some(code) if !code.is_empty() => {
@@ -267,9 +248,6 @@ pub enum PollOutcome {
     SlowDown,
 }
 
-/// Grant type constant mandated by RFC 8628 for the device flow.
-pub const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
-
 /// Request a device code for `client_id`.
 pub async fn request_device_code(
     base_url: &str,
@@ -278,7 +256,7 @@ pub async fn request_device_code(
     debug: bool,
 ) -> Result<DeviceCode> {
     let url = format!("{}/oauth2/device/auth", base_url.trim_end_matches('/'));
-    let mut form = HashMap::new();
+    let mut form = FxHashMap::default();
     form.insert("client_id", client_id.to_string());
     if let Some(s) = scope.filter(|s| !s.trim().is_empty()) {
         form.insert("scope", s.to_string());
@@ -294,7 +272,7 @@ pub async fn poll_for_token(
     debug: bool,
 ) -> Result<PollOutcome> {
     let url = format!("{}/oauth2/token", base_url.trim_end_matches('/'));
-    let mut form = HashMap::new();
+    let mut form = FxHashMap::default();
     form.insert("grant_type", DEVICE_GRANT_TYPE.to_string());
     form.insert("device_code", device_code.to_string());
     form.insert("client_id", client_id.to_string());
@@ -313,8 +291,7 @@ pub async fn poll_for_token(
     }
 }
 
-/// Run the whole device flow, reporting progress to stderr and persisting the
-/// resulting credential.
+/// Run the full device flow and persist the resulting credential.
 pub async fn login_device_flow(
     cfg: &Config,
     client_id: &str,
@@ -337,21 +314,19 @@ pub async fn login_device_flow(
         .filter(|&s| s > 0)
         .map(|s| (s as u64).min(MAX_POLL_SECS))
         .unwrap_or(MAX_POLL_SECS);
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(ttl);
+    let deadline = Instant::now() + Duration::from_secs(ttl);
 
     loop {
-        if tokio::time::Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             return Err(Error::Auth {
                 message: "device code expired before authorization completed".into(),
             });
         }
-        tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+        tokio::time::sleep(Duration::from_secs(interval)).await;
         match poll_for_token(&base, client_id, &device.device_code, debug).await? {
             PollOutcome::Pending => {}
-            PollOutcome::SlowDown => {
-                // RFC 8628 §3.5: increase polling interval by 5 seconds on slow_down.
-                interval = (interval + 5).min(60);
-            }
+            // RFC 8628 §3.5: increase polling interval by 5 seconds on slow_down
+            PollOutcome::SlowDown => interval = (interval + 5).min(60),
             PollOutcome::Ready(token) => {
                 if token.access_token.is_empty() {
                     return Err(Error::Auth {
@@ -361,7 +336,7 @@ pub async fn login_device_flow(
                 let cred = Credential {
                     access_token: token.access_token,
                     refresh_token: token.refresh_token,
-                    expires_at: token.expires_in.map(|s| config::now_secs() + s),
+                    expires_at: token.expires_in.map(|s| time::now_secs() + s),
                     token_type: token.token_type.or(Some("bearer".into())),
                     scope: token.scope,
                     platform_url: base.clone(),
@@ -376,135 +351,108 @@ pub async fn login_device_flow(
     }
 }
 
-/// Open `url` using `$BROWSER`, the configured browser, or the OS handler.
+/// Open `url` using the configured browser, `$BROWSER`, or the OS handler.
 pub fn open_in_browser(cfg: &Config, url: &str) -> Result<()> {
     let program = cfg
         .browser
         .clone()
         .filter(|b| !b.trim().is_empty())
-        .or_else(|| {
-            std::env::var("BROWSER")
-                .ok()
-                .filter(|b| !b.trim().is_empty())
-        });
+        .or_else(|| env::var("BROWSER").ok().filter(|b| !b.trim().is_empty()));
 
-    let status = match program {
-        Some(prog) => std::process::Command::new(prog).arg(url).status(),
-        None => {
-            #[cfg(target_os = "macos")]
-            {
-                std::process::Command::new("open").arg(url).status()
-            }
-            #[cfg(target_os = "linux")]
-            {
-                std::process::Command::new("xdg-open").arg(url).status()
-            }
-            #[cfg(target_os = "windows")]
-            {
-                std::process::Command::new("cmd")
-                    .args(["/C", "start", "", url])
-                    .status()
-            }
-            #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-            {
-                return Err(Error::Usage {
-                    message: format!("no browser configured; open {url} manually"),
-                });
-            }
-        }
-    };
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(Error::Usage {
-            message: format!("browser exited with {s}; open {url} manually"),
-        }),
-        Err(e) => Err(Error::Usage {
-            message: format!("could not open a browser ({e}); open {url} manually"),
+    match program {
+        Some(prog) => match Command::new(prog).arg(url).status() {
+            Ok(s) if s.success() => Ok(()),
+            Ok(s) => Err(Error::Usage {
+                message: format!("browser exited with {s}; open {url} manually"),
+            }),
+            Err(err) => Err(Error::Usage {
+                message: format!("could not open a browser ({err}); open {url} manually"),
+            }),
+        },
+        None => open::that(url).map_err(|err| Error::Usage {
+            message: format!("could not open a browser ({err}); open {url} manually"),
         }),
     }
 }
 
-/// POST a urlencoded form to `/oauth2/token`, decoding RFC 8628 / RFC 6749
-/// JSON error payloads even when returned with HTTP 400.
 async fn post_token_endpoint(
     url: &str,
-    form: &HashMap<&str, String>,
+    form: &FxHashMap<&str, String>,
     debug: bool,
 ) -> Result<TokenResponse> {
     let (status, body) = send_form_raw(url, form, debug).await?;
     if status.is_success() {
-        return serde_json::from_str(&body).map_err(|e| Error::Decode {
+        return serde_json::from_str(&body).map_err(|err| Error::Decode {
             what: "authorization response".into(),
-            message: format!("{e} (body: {})", crate::api::client::truncate(&body, 200)),
+            message: format!("{err} (body: {})", client::truncate(&body, 200)),
         });
     }
-    if let Ok(parsed) = serde_json::from_str::<TokenResponse>(&body) {
-        if parsed.error.as_deref().is_some_and(|e| !e.is_empty()) {
-            return Ok(parsed);
-        }
+    if let Ok(parsed) = serde_json::from_str::<TokenResponse>(&body)
+        && parsed.error.as_deref().is_some_and(|e| !e.is_empty())
+    {
+        return Ok(parsed);
     }
-    Err(crate::api::client::error_from_body(
+    Err(client::error_from_body(
         status.as_u16(),
         &body,
         Some(url.to_string()),
     ))
 }
 
-/// POST a urlencoded form and decode the JSON reply on 2xx.
-async fn post_form<T: serde::de::DeserializeOwned>(
+async fn post_form<T: DeserializeOwned>(
     url: &str,
-    form: &HashMap<&str, String>,
+    form: &FxHashMap<&str, String>,
     debug: bool,
 ) -> Result<T> {
     let (status, body) = send_form_raw(url, form, debug).await?;
     if !status.is_success() {
-        return Err(crate::api::client::error_from_body(
+        return Err(client::error_from_body(
             status.as_u16(),
             &body,
             Some(url.to_string()),
         ));
     }
     if body.trim().is_empty() {
-        return serde_json::from_str("null").map_err(|e| Error::Decode {
+        return serde_json::from_str("null").map_err(|err| Error::Decode {
             what: "authorization response".into(),
-            message: e.to_string(),
+            message: err.to_string(),
         });
     }
-    serde_json::from_str(&body).map_err(|e| Error::Decode {
+    serde_json::from_str(&body).map_err(|err| Error::Decode {
         what: "authorization response".into(),
-        message: format!("{e} (body: {})", crate::api::client::truncate(&body, 200)),
+        message: format!("{err} (body: {})", client::truncate(&body, 200)),
     })
 }
 
 async fn send_form_raw(
     url: &str,
-    form: &HashMap<&str, String>,
+    form: &FxHashMap<&str, String>,
     debug: bool,
-) -> Result<(reqwest::StatusCode, String)> {
+) -> Result<(StatusCode, String)> {
     if debug {
         eprintln!("[debug] -> POST {url}");
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+    let http = HttpClient::builder()
+        .timeout(Duration::from_secs(30))
         .build()
-        .map_err(|e| Error::Network {
+        .map_err(|err| Error::Network {
             message: "could not build http client".into(),
-            source: e.to_string(),
+            detail: err.to_string(),
         })?;
-    let resp = client
+    let resp = http
         .post(url)
         .header("Accept", "application/json")
         .form(form)
         .send()
         .await
-        .map_err(|e| Error::Network {
+        .map_err(|err| Error::Network {
             message: "could not reach the authorization server".into(),
-            source: e.to_string(),
+            detail: err.to_string(),
         })?;
     let status = resp.status();
-    let body = resp.text().await.map_err(|e| Error::Network {
+    let body = resp.text().await.map_err(|err| Error::Network {
         message: "could not read authorization response".into(),
-        source: e.to_string(),
+        detail: err.to_string(),
     })?;
     Ok((status, body))
 }

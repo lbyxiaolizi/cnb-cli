@@ -1,17 +1,10 @@
 //! Resolving the target repository from git context, flags, and CI env.
 //!
-//! Precedence, highest first:
-//! 1. `--repo owner/name`
-//! 2. `CNB_REPO_SLUG` (injected by CNB pipelines)
-//! 3. The `origin` remote of the current git checkout, then any other remote
-//!    that points at the configured host.
-//!
-//! CNB git URLs are just repo page URLs (`https://cnb.cool/owner/name`), and
-//! the platform does not support SSH, so only `https` and `http` remotes are
-//! recognized. SSH-looking remotes produce a targeted hint rather than a
-//! generic failure.
+//! Precedence: `--repo owner/name`, then `CNB_REPO_SLUG`, then git remotes
+//! matching the configured host, then `origin`, then any other HTTP(S) remote.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::{env, fmt, fs};
 
 use crate::error::{Error, Result};
 
@@ -27,7 +20,7 @@ pub struct RepoRef {
 
 impl RepoRef {
     pub fn new(owner: impl Into<String>, name: impl Into<String>) -> Self {
-        RepoRef {
+        Self {
             owner: owner.into(),
             name: name.into(),
         }
@@ -41,15 +34,14 @@ impl RepoRef {
         format!("https://{}/{}/{}", host, self.owner, self.name)
     }
 
-    /// API path template argument: everything the OpenAPI `{repo}` placeholder
-    /// expects is the full slug.
+    /// API path template argument expected for the OpenAPI `{repo}` placeholder.
     pub fn slug(&self) -> String {
         self.full_name()
     }
 }
 
-impl std::fmt::Display for RepoRef {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for RepoRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.full_name())
     }
 }
@@ -67,8 +59,8 @@ pub fn parse_slug(s: &str) -> Result<RepoRef> {
     }
 }
 
-/// Extract `owner/name` from any CNB URL form:
-/// `https://cnb.cool/owner/name`, `…/owner/name.git`, `…/owner/name/-/tree/main`.
+/// Extract `owner/name` from CNB URLs (`https://cnb.cool/owner/name`, `.git`,
+/// or `/-/tree/main`).
 pub fn parse_repo_url(url: &str) -> Option<RepoRef> {
     let trimmed = url.trim();
     let rest = trimmed
@@ -77,26 +69,25 @@ pub fn parse_repo_url(url: &str) -> Option<RepoRef> {
     let mut segments = rest.split('/').skip(1).filter(|s| !s.is_empty());
     let owner = segments.next()?;
     let name = segments.next()?;
-    let name = name.strip_suffix(".git").unwrap_or(name).to_string();
+    let name = name.strip_suffix(".git").unwrap_or(name);
     if owner.is_empty() || name.is_empty() {
         return None;
     }
     Some(RepoRef::new(owner, name))
 }
 
-/// True when the URL is an ssh/scp-style remote, which CNB cannot serve.
+/// True when the URL is an ssh or scp-style remote, which CNB cannot serve.
 pub fn is_ssh_remote(url: &str) -> bool {
     let t = url.trim();
     if t.starts_with("ssh://") || t.starts_with("git+ssh://") {
         return true;
     }
-    // scp-like syntax: [user@]host:path
     let head = t.split(':').next().unwrap_or("");
     head.contains('@') && !t.contains("://")
 }
 
 /// Locate the repository root by walking up for `.git`.
-pub fn find_repo_root(start: &Path) -> Option<std::path::PathBuf> {
+pub fn find_repo_root(start: &Path) -> Option<PathBuf> {
     let mut dir = if start.is_file() {
         start.parent()?.to_path_buf()
     } else {
@@ -112,14 +103,12 @@ pub fn find_repo_root(start: &Path) -> Option<std::path::PathBuf> {
     }
 }
 
-/// Read the active local branch name from `.git/HEAD` (`ref: refs/heads/<branch>`)
-/// in pure Rust without spawning `git`. Returns `None` outside a git checkout or
-/// when `HEAD` is detached.
+/// Read the active local branch name from `.git/HEAD` without spawning `git`.
 pub fn current_branch(cwd: &Path) -> Option<String> {
     let root = find_repo_root(cwd)?;
     let dot_git = root.join(".git");
     let git_dir = if dot_git.is_file() {
-        let raw = std::fs::read_to_string(&dot_git).ok()?;
+        let raw = fs::read_to_string(&dot_git).ok()?;
         let rel = raw.trim().strip_prefix("gitdir:")?.trim();
         let p = Path::new(rel);
         if p.is_absolute() {
@@ -130,44 +119,35 @@ pub fn current_branch(cwd: &Path) -> Option<String> {
     } else {
         dot_git
     };
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
     let branch = head.trim().strip_prefix("ref: refs/heads/")?.trim();
-    if branch.is_empty() {
-        None
-    } else {
-        Some(branch.to_string())
-    }
+    (!branch.is_empty()).then(|| branch.to_string())
 }
 
-/// All configured remotes as `(name, url)` pairs, read from `.git/config`
-/// without shelling out to git.
-///
-/// Depends on git's config *file* layout, which has been stable for over a
-/// decade; a `git` binary is not required for the common case.
+/// Read all configured remotes as `(name, url)` pairs from `.git/config`.
 pub fn git_remotes(repo_root: &Path) -> Result<Vec<(String, String)>> {
     let config_path = repo_root.join(".git").join("config");
     if !config_path.exists() {
         return Ok(vec![]);
     }
-    let raw = std::fs::read_to_string(&config_path).map_err(|e| Error::Io {
+    let raw = fs::read_to_string(&config_path).map_err(|source| Error::Io {
         message: format!("could not read {}", config_path.display()),
-        source: e,
+        source,
     })?;
     Ok(parse_git_config_remotes(&raw))
 }
 
-/// Minimal parser for the `[remote "name"]` sections of a git config file.
+/// Minimal parser for `[remote "name"]` sections in a git config file.
 pub fn parse_git_config_remotes(raw: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut current: Option<String> = None;
     for line in raw.lines() {
         let line = line.trim();
         if line.starts_with('[') {
-            // Any new section ends the previous remote block.
             current = None;
             let inner = line.trim_start_matches('[').trim_end_matches(']');
             let mut parts = inner.splitn(2, ' ');
-            if parts.next().map(|s| s.trim()) == Some("remote") {
+            if parts.next().map(str::trim) == Some("remote") {
                 let quoted = parts.next().unwrap_or("").trim();
                 current = Some(quoted.trim_matches('"').to_string());
             }
@@ -176,37 +156,33 @@ pub fn parse_git_config_remotes(raw: &str) -> Vec<(String, String)> {
         let Some(name) = current.clone() else {
             continue;
         };
-        if let Some((key, value)) = line.split_once('=') {
-            if key.trim() == "url" {
-                let url = value.trim().trim_matches('"');
-                if !url.is_empty() {
-                    out.push((name, url.to_string()));
-                }
-                current = None;
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim() == "url"
+        {
+            let url = value.trim().trim_matches('"');
+            if !url.is_empty() {
+                out.push((name, url.to_string()));
             }
+            current = None;
         }
     }
     out
 }
 
-/// Resolve the repository for a command.
-///
-/// `flag` is the user-supplied `--repo`; `host` selects which remote wins when
-/// several point at different forges.
+/// Resolve the repository for a command from flag, CI env, or git remotes.
 pub fn resolve(flag: Option<&str>, host: &str, cwd: &Path) -> Result<RepoRef> {
-    if let Some(flag) = flag.filter(|s| !s.trim().is_empty()) {
-        let trimmed = flag.trim();
-        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            if let Some(repo) = parse_repo_url(trimmed) {
-                return Ok(repo);
-            }
+    if let Some(flag) = flag.map(str::trim).filter(|s| !s.is_empty()) {
+        if (flag.starts_with("http://") || flag.starts_with("https://"))
+            && let Some(repo) = parse_repo_url(flag)
+        {
+            return Ok(repo);
         }
-        return parse_slug(trimmed);
+        return parse_slug(flag);
     }
-    if let Ok(slug) = std::env::var(REPO_SLUG_ENV) {
-        if !slug.trim().is_empty() {
-            return parse_slug(&slug);
-        }
+    if let Ok(slug) = env::var(REPO_SLUG_ENV)
+        && !slug.trim().is_empty()
+    {
+        return parse_slug(&slug);
     }
     let root = find_repo_root(cwd).ok_or_else(|| Error::RepoUnresolved {
         message: "not a git repository".into(),
@@ -222,27 +198,19 @@ pub fn resolve(flag: Option<&str>, host: &str, cwd: &Path) -> Result<RepoRef> {
         });
     }
 
-    // Host match wins: a checkout can carry both a GitHub and a CNB remote,
-    // and only one of them can be the intended target.
-    if let Some((_, url)) = remotes.iter().find(|(_, url)| url_matches_host(url, host)) {
-        if let Some(repo) = parse_repo_url(url) {
-            return Ok(repo);
-        }
+    if let Some((_, url)) = remotes.iter().find(|(_, url)| url_matches_host(url, host))
+        && let Some(repo) = parse_repo_url(url)
+    {
+        return Ok(repo);
     }
 
-    // Then `origin`, then any other parseable remote.
-    let ordered: Vec<&(String, String)> = remotes
+    let origin = remotes
         .iter()
-        .filter(|(_, url)| !is_ssh_remote(url))
-        .collect();
-    let mut preferred: Vec<&(String, String)> = ordered
+        .filter(|(name, url)| name == "origin" && !is_ssh_remote(url));
+    let others = remotes
         .iter()
-        .filter(|(n, _)| n == "origin")
-        .copied()
-        .collect();
-    preferred.extend(ordered.iter().filter(|(n, _)| n != "origin").copied());
-
-    for (_, url) in preferred {
+        .filter(|(name, url)| name != "origin" && !is_ssh_remote(url));
+    for (_, url) in origin.chain(others) {
         if let Some(repo) = parse_repo_url(url) {
             return Ok(repo);
         }
@@ -262,24 +230,25 @@ pub fn resolve(flag: Option<&str>, host: &str, cwd: &Path) -> Result<RepoRef> {
     })
 }
 
-/// True when `url` targets `host` (or its `api.` subdomain).
 fn url_matches_host(url: &str, host: &str) -> bool {
     let t = url.trim();
     let host_part = t
         .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(t)
+        .map_or(t, |(_, rest)| rest)
         .split('/')
         .next()
         .unwrap_or("");
     let host_part = host_part.split('@').next_back().unwrap_or(host_part);
     let host_part = host_part.split(':').next().unwrap_or(host_part);
-    host_part == host || host_part == format!("api.{host}")
+    host_part == host || host_part.strip_prefix("api.") == Some(host)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::process;
+
     use super::*;
+    use crate::time;
 
     #[test]
     fn slug_parsing_accepts_urls_and_rejects_junk() {
@@ -294,7 +263,6 @@ mod tests {
         );
         assert!(parse_slug("onlyone").is_err());
         assert!(parse_slug("a/b/c").is_err());
-        // .git suffixes and trailing slashes are tolerated.
         assert_eq!(
             parse_slug("cnb/cnb-cli.git").unwrap(),
             RepoRef::new("cnb", "cnb-cli")
@@ -341,7 +309,6 @@ mod tests {
 	remote = origin
 "#;
         let remotes = parse_git_config_remotes(cfg);
-        // Exactly two remotes; `remote = origin` under [branch] must not count.
         assert_eq!(remotes.len(), 2);
         assert_eq!(
             remotes[0],
@@ -355,6 +322,7 @@ mod tests {
             )
         );
     }
+
     #[test]
     fn host_matching_prefers_the_configured_host() {
         assert!(url_matches_host("https://cnb.cool/a/b", "cnb.cool"));
@@ -386,28 +354,27 @@ mod tests {
 
     #[test]
     fn current_branch_reads_head_and_handles_detached() {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = env::temp_dir().join(format!(
             "cnb-repo-branch-test-{}-{}",
-            std::process::id(),
-            crate::time::now_secs()
+            process::id(),
+            time::now_secs()
         ));
         let git_dir = dir.join(".git");
         let sub_dir = dir.join("nested").join("dir");
-        std::fs::create_dir_all(&git_dir).unwrap();
-        std::fs::create_dir_all(&sub_dir).unwrap();
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::create_dir_all(&sub_dir).unwrap();
 
-        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/feature/ws\n").unwrap();
+        fs::write(git_dir.join("HEAD"), "ref: refs/heads/feature/ws\n").unwrap();
         assert_eq!(current_branch(&sub_dir).as_deref(), Some("feature/ws"));
 
-        // Detached HEAD returns None.
-        std::fs::write(
+        fs::write(
             git_dir.join("HEAD"),
             "0123456789abcdef0123456789abcdef01234567\n",
         )
         .unwrap();
         assert_eq!(current_branch(&sub_dir), None);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -2,22 +2,27 @@
 //! and build pipeline AI usage/cost auditing.
 //!
 //! Endpoints:
-//! * `GET  /{repo}/-/knowledge/base/query`                 — retrieve repo docs/context
-//! * `POST /{repo}/-/ai/chat/completions`                  — OpenAI-compatible chat completion
-//! * `GET  /{repo}/-/build/status/{sn}`                    — discover pipeline IDs for a build
-//! * `GET  /{repo}/-/build/logs/ai-audit/{sn}/{pipelineId}`— per-model token & credit audit
+//! * `GET  /{repo}/-/knowledge/base/query`                  — retrieve repo docs/context
+//! * `POST /{repo}/-/ai/chat/completions`                   — OpenAI-compatible chat completion
+//! * `GET  /{repo}/-/build/status/{sn}`                     — discover pipeline IDs for a build
+//! * `GET  /{repo}/-/build/logs/ai-audit/{sn}/{pipelineId}` — per-model token & credit audit
 
 use std::collections::BTreeMap;
+use std::env;
 
 use clap::{Args, Subcommand};
-use comfy_table::Table;
+use comfy_table::{Cell, Table};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::api::model::BuildStatus;
-use crate::cmd::run::{BUILD_SN_ENV, parse_pipelines};
+use crate::cli::OutputArgs;
+use crate::cmd::run::{self, BUILD_SN_ENV, PipelineStatus};
+use crate::cmd::util;
+use crate::config::Config;
 use crate::context::Context;
 use crate::error::{Error, Result};
-use crate::output::{num_cell, text_cell};
+use crate::output;
 use crate::repo::RepoRef;
 
 #[derive(Debug, Clone, Args)]
@@ -72,7 +77,7 @@ pub struct AiChatArgs {
     pub score_threshold: Option<f64>,
 
     #[command(flatten)]
-    pub out: crate::cli::OutputArgs,
+    pub out: OutputArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -90,12 +95,8 @@ pub struct AiAuditArgs {
     pub pipeline: Option<String>,
 
     #[command(flatten)]
-    pub out: crate::cli::OutputArgs,
+    pub out: OutputArgs,
 }
-
-// ---------------------------------------------------------------------------
-// Wire & output models (`dto.AiChatCompletions*`, `dto.QueryKnowledgeBaseRes`, `dto.BuildAi*`)
-// ---------------------------------------------------------------------------
 
 /// Chat message (`dto.Message`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -132,8 +133,8 @@ pub struct AiChatCompletionsResult {
     pub created: Option<i64>,
     pub model: Option<String>,
     pub choices: Vec<AiChatChoice>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Value>,
 }
 
 impl AiChatCompletionsResult {
@@ -156,7 +157,7 @@ impl AiChatCompletionsResult {
 pub struct KnowledgeChunk {
     pub chunk: Option<String>,
     pub score: Option<f64>,
-    pub metadata: Option<serde_json::Value>,
+    pub metadata: Option<Value>,
 }
 
 impl KnowledgeChunk {
@@ -165,7 +166,7 @@ impl KnowledgeChunk {
         for key in ["path", "source", "file", "file_path", "url", "title"] {
             if let Some(val) = meta
                 .get(key)
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
@@ -190,7 +191,7 @@ pub struct AiChatOutput {
     pub choices: Vec<AiChatChoice>,
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub usage: Option<serde_json::Value>,
+    pub usage: Option<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kb_chunks: Vec<KnowledgeChunk>,
 }
@@ -210,6 +211,14 @@ pub struct BuildAiUsageMetric {
 }
 
 impl BuildAiUsageMetric {
+    pub fn is_zero_or_empty(&self) -> bool {
+        self.request_count.unwrap_or(0) == 0
+            && self.total_tokens.unwrap_or(0) == 0
+            && self.prompt_tokens.unwrap_or(0) == 0
+            && self.completion_tokens.unwrap_or(0) == 0
+            && self.milli_credit.unwrap_or(0) == 0
+    }
+
     fn add_assign(&mut self, other: &Self) {
         self.request_count = sum_opt(self.request_count, other.request_count);
         self.prompt_tokens = sum_opt(self.prompt_tokens, other.prompt_tokens);
@@ -223,14 +232,6 @@ impl BuildAiUsageMetric {
         self.total_tokens = sum_opt(self.total_tokens, other.total_tokens);
         self.milli_credit = sum_opt(self.milli_credit, other.milli_credit);
     }
-
-    pub fn is_zero_or_empty(&self) -> bool {
-        self.request_count.unwrap_or(0) == 0
-            && self.total_tokens.unwrap_or(0) == 0
-            && self.prompt_tokens.unwrap_or(0) == 0
-            && self.completion_tokens.unwrap_or(0) == 0
-            && self.milli_credit.unwrap_or(0) == 0
-    }
 }
 
 /// Aggregated AI usage section (`dto.BuildAiUsageSection`).
@@ -241,7 +242,7 @@ pub struct BuildAiUsageSection {
     pub total: Option<BuildAiUsageMetric>,
 }
 
-/// Wire response of `GET /{repo}/-/build/logs/ai-audit/{sn}/{pipelineId}` (`dto.BuildAiAuditResult`).
+/// Wire response of `GET /{repo}/-/build/logs/ai-audit/{sn}/{pipelineId}`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BuildAiAuditResult {
@@ -272,20 +273,12 @@ pub struct AiAuditReport {
     pub pipelines: Vec<PipelineAiAudit>,
 }
 
-// ---------------------------------------------------------------------------
-// Entrypoint
-// ---------------------------------------------------------------------------
-
 pub async fn run(args: &AiArgs, ctx: &Context) -> Result<()> {
     match &args.command {
         AiCommand::Chat(a) => chat(a, ctx).await,
         AiCommand::Audit(a) => audit(a, ctx).await,
     }
 }
-
-// ---------------------------------------------------------------------------
-// `cnb ai chat`
-// ---------------------------------------------------------------------------
 
 async fn chat(args: &AiChatArgs, ctx: &Context) -> Result<()> {
     let prompt = resolve_prompt(args.prompt.clone(), args.prompt_file.clone(), &ctx.cfg)?;
@@ -328,7 +321,7 @@ async fn chat(args: &AiChatArgs, ctx: &Context) -> Result<()> {
     let fields = args.out.fields();
     let template = args.out.template.as_deref();
 
-    crate::cmd::util::emit(&ctx.out, &output, &fields, template, || {
+    util::emit(&ctx.out, &output, &fields, template, || {
         if output.content.trim().is_empty() {
             ctx.out.note("AI returned an empty response");
         } else {
@@ -336,10 +329,6 @@ async fn chat(args: &AiChatArgs, ctx: &Context) -> Result<()> {
         }
     })
 }
-
-// ---------------------------------------------------------------------------
-// `cnb ai audit`
-// ---------------------------------------------------------------------------
 
 async fn audit(args: &AiAuditArgs, ctx: &Context) -> Result<()> {
     let repo = ctx.repo_with_env(args.repo.as_deref()).await?;
@@ -353,7 +342,7 @@ async fn audit(args: &AiAuditArgs, ctx: &Context) -> Result<()> {
         let res: BuildAiAuditResult = match ctx.client.get(&path, &[]).await {
             Ok(r) => r,
             Err(Error::Api { status: 404, .. }) if args.pipeline.is_some() => {
-                // If user supplied a display name instead of pipeline ID, resolve via build/status.
+                // Retry after resolving a display name to its pipeline ID via build/status
                 if let Some(mapped_id) = lookup_pipeline_id_by_name(ctx, &repo, &sn, pid).await? {
                     let retry_path =
                         ctx.repo_path(&repo, &format!("build/logs/ai-audit/{sn}/{mapped_id}"));
@@ -382,7 +371,7 @@ async fn audit(args: &AiAuditArgs, ctx: &Context) -> Result<()> {
     let fields = args.out.fields();
     let template = args.out.template.as_deref();
 
-    crate::cmd::util::emit(&ctx.out, &report, &fields, template, || {
+    util::emit(&ctx.out, &report, &fields, template, || {
         ctx.out.line(format!(
             "AI Usage Audit · {} (pipeline: {})",
             report.sn, report.pipeline_id
@@ -416,26 +405,36 @@ async fn audit(args: &AiAuditArgs, ctx: &Context) -> Result<()> {
             for (model_name, metric) in &report.content.models {
                 table.add_row(metric_row(model_name, metric));
             }
-            if let Some(ref total) = report.content.total {
-                if report.content.models.len() != 1 || report.content.models.is_empty() {
-                    table.add_row(metric_row("TOTAL", total));
-                }
+            if let Some(ref total) = report.content.total
+                && report.content.models.len() != 1
+            {
+                table.add_row(metric_row("TOTAL", total));
             }
         });
     })
 }
 
-fn metric_row(label: &str, m: &BuildAiUsageMetric) -> Vec<comfy_table::Cell> {
+fn metric_row(label: &str, m: &BuildAiUsageMetric) -> Vec<Cell> {
     vec![
-        text_cell(label),
-        num_cell(m.request_count.unwrap_or(0)),
-        num_cell(m.prompt_tokens.unwrap_or(0)),
-        num_cell(m.prompt_cached_tokens.unwrap_or(0)),
-        num_cell(m.completion_tokens.unwrap_or(0)),
-        num_cell(m.thinking_tokens.unwrap_or(0)),
-        num_cell(m.total_tokens.unwrap_or(0)),
-        num_cell(format_credits(m.milli_credit)),
+        output::text_cell(label),
+        util::count_cell(m.request_count),
+        util::count_cell(m.prompt_tokens),
+        util::count_cell(m.prompt_cached_tokens),
+        util::count_cell(m.completion_tokens),
+        util::count_cell(m.thinking_tokens),
+        util::count_cell(m.total_tokens),
+        output::num_cell(format_credits(m.milli_credit)),
     ]
+}
+
+async fn fetch_build_pipelines(
+    ctx: &Context,
+    repo: &RepoRef,
+    sn: &str,
+) -> Result<Vec<PipelineStatus>> {
+    let status_path = ctx.repo_path(repo, &format!("build/status/{sn}"));
+    let status: BuildStatus = ctx.client.get(&status_path, &[]).await?;
+    Ok(run::parse_pipelines(status.pipelines_status.as_ref()))
 }
 
 async fn resolve_pipeline_targets(
@@ -448,14 +447,10 @@ async fn resolve_pipeline_targets(
         return Ok(vec![(pid, None)]);
     }
 
-    let status_path = ctx.repo_path(repo, &format!("build/status/{sn}"));
-    let status: BuildStatus = ctx.client.get(&status_path, &[]).await?;
-    let pipelines = parse_pipelines(status.pipelines_status.as_ref());
-
+    let pipelines = fetch_build_pipelines(ctx, repo, sn).await?;
     let mut targets = Vec::new();
     for p in pipelines {
-        let id = clean_opt(p.id.as_deref()).or_else(|| clean_opt(p.name.as_deref()));
-        if let Some(pid) = id {
+        if let Some(pid) = clean_opt(p.id.as_deref()).or_else(|| clean_opt(p.name.as_deref())) {
             targets.push((pid, clean_opt(p.name.as_deref())));
         }
     }
@@ -476,9 +471,7 @@ async fn lookup_pipeline_id_by_name(
     sn: &str,
     wanted: &str,
 ) -> Result<Option<String>> {
-    let status_path = ctx.repo_path(repo, &format!("build/status/{sn}"));
-    let status: BuildStatus = ctx.client.get(&status_path, &[]).await?;
-    let pipelines = parse_pipelines(status.pipelines_status.as_ref());
+    let pipelines = fetch_build_pipelines(ctx, repo, sn).await?;
     let needle = wanted.trim().to_ascii_lowercase();
 
     for p in pipelines {
@@ -486,21 +479,17 @@ async fn lookup_pipeline_id_by_name(
             .name
             .as_deref()
             .is_some_and(|n| n.trim().to_ascii_lowercase() == needle);
-        if matches_name {
-            if let Some(id) = clean_opt(p.id.as_deref()) {
-                if id != wanted {
-                    return Ok(Some(id));
-                }
-            }
+        if matches_name
+            && let Some(id) = clean_opt(p.id.as_deref())
+            && id != wanted
+        {
+            return Ok(Some(id));
         }
     }
     Ok(None)
 }
 
-// ---------------------------------------------------------------------------
-// Pure helpers
-// ---------------------------------------------------------------------------
-
+/// Build query parameters for `GET /{repo}/-/knowledge/base/query`.
 pub fn build_kb_query(
     query: &str,
     top_k: Option<i64>,
@@ -557,6 +546,7 @@ pub fn build_chat_request(
     }
 }
 
+/// Format non-empty knowledge-base chunks as numbered reference sections.
 pub fn format_kb_context(chunks: &[KnowledgeChunk]) -> Option<String> {
     let mut sections = Vec::new();
     for (idx, hit) in chunks.iter().enumerate() {
@@ -571,13 +561,10 @@ pub fn format_kb_context(chunks: &[KnowledgeChunk]) -> Option<String> {
         };
         sections.push(format!("{header}\n{text}"));
     }
-    if sections.is_empty() {
-        None
-    } else {
-        Some(sections.join("\n\n"))
-    }
+    (!sections.is_empty()).then(|| sections.join("\n\n"))
 }
 
+/// Merge per-pipeline AI usage audits into a single build report.
 pub fn merge_audit_results(sn: &str, pipelines: Vec<PipelineAiAudit>) -> AiAuditReport {
     if pipelines.len() == 1 {
         let single = pipelines.into_iter().next().unwrap();
@@ -637,18 +624,16 @@ pub fn format_credits(milli_credit: Option<i64>) -> String {
 fn resolve_prompt(
     prompt: Option<String>,
     prompt_file: Option<String>,
-    cfg: &crate::config::Config,
+    cfg: &Config,
 ) -> Result<String> {
-    if let Some(body) = crate::cmd::util::resolve_body(prompt, prompt_file, cfg, "", false)? {
+    if let Some(body) = util::resolve_body(prompt, prompt_file, cfg, "", false)? {
         let trimmed = body.trim();
         if !trimmed.is_empty() {
             return Ok(trimmed.to_string());
         }
     }
-    if let Some(stdin) = crate::cmd::util::stdin_text()? {
-        if !stdin.is_empty() {
-            return Ok(stdin);
-        }
+    if let Some(stdin) = util::stdin_text()? {
+        return Ok(stdin);
     }
     Err(Error::Usage {
         message: "a prompt is required: pass `cnb ai chat <PROMPT>` or `--prompt-file <FILE>`"
@@ -660,10 +645,8 @@ fn resolve_sn(flag: Option<&str>) -> Result<String> {
     if let Some(sn) = clean_opt(flag) {
         return Ok(sn);
     }
-    if let Ok(env_sn) = std::env::var(BUILD_SN_ENV) {
-        if let Some(sn) = clean_opt(Some(&env_sn)) {
-            return Ok(sn);
-        }
+    if let Some(sn) = clean_opt(env::var(BUILD_SN_ENV).ok().as_deref()) {
+        return Ok(sn);
     }
     Err(Error::Usage {
         message: format!("no build SN specified: pass `cnb ai audit <SN>` or set {BUILD_SN_ENV}"),
@@ -673,9 +656,7 @@ fn resolve_sn(flag: Option<&str>) -> Result<String> {
 fn sum_opt(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     match (a, b) {
         (Some(x), Some(y)) => Some(x + y),
-        (Some(x), None) => Some(x),
-        (None, Some(y)) => Some(y),
-        (None, None) => None,
+        (x, y) => x.or(y),
     }
 }
 
@@ -688,8 +669,10 @@ fn clean_opt(value: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use clap::{CommandFactory, Parser};
+    use serde_json::json;
+
     use super::*;
-    use clap::Parser;
 
     #[derive(Debug, Parser)]
     struct TestCli {
@@ -707,7 +690,6 @@ mod tests {
 
     #[test]
     fn ai_subtree_has_no_clap_flag_collisions() {
-        use clap::CommandFactory;
         TestCli::command().debug_assert();
 
         let parsed = TestCli::try_parse_from([
@@ -758,7 +740,7 @@ mod tests {
             KnowledgeChunk {
                 chunk: Some("Workspaces run with services: [vscode].".into()),
                 score: Some(0.9125),
-                metadata: Some(serde_json::json!({"path": "docs/workspaces.md"})),
+                metadata: Some(json!({"path": "docs/workspaces.md"})),
             },
             KnowledgeChunk {
                 chunk: Some("   ".into()),

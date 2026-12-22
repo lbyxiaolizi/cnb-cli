@@ -35,7 +35,7 @@
 
 #### 1）完整 JSON 输出（不带字段参数）
 
-直接传入裸 `--json` 会将 API 返回的完整模型序列化为格式化（Pretty-printed）JSON。参数解析器将 `--json [<FIELDS>]` 限定为最多消费 `1` 个逗号分隔参数（`num_args = 0..=1`），因此传入 `--json number,title 42` 时不会吞噬后续的位置参数 `42`（若使用裸 `--json`，请置于位置参数之后、其他 `-` 选项之前，或用 `--` 分隔）：
+直接传入裸 `--json` 会将 API 返回的模型序列化为 JSON（省略值为 `null` 的可选字段；TTY 下格式化缩进，非 TTY 下输出紧凑单行 JSON）。参数解析器将 `--json [<FIELDS>]` 限定为最多消费 `1` 个逗号分隔参数（`num_args = 0..=1`），因此传入 `--json number,title 42` 时不会吞噬后续的位置参数 `42`（若使用裸 `--json`，请置于位置参数之后、其他 `-` 选项之前，或用 `--` 分隔）。也可通过环境变量 `CNB_FORMAT=json` 或 `~/.cnb/config.yml` 中的 `format: json` 将默认输出切换为 JSON：
 
 ```bash
 # 输出完整 JSON（推荐将裸 --json 放在位置参数之后，或紧跟其他选项）
@@ -106,7 +106,7 @@ cnb issue list --json -body,-assignees
 2. **`jq -r`（Raw Output）直出语义**：
    - 若表达式求值结果为**字符串**，直接输出无引号的原始文本（每条结果占一行），可直接赋值给 Shell 变量或传给 `xargs`；
    - 若求值结果为**数字、布尔值、数组或对象**，则每行输出紧凑单行 JSON。
-3. **`cnb api` 特例说明**：在 `cnb api` 命令中，短选项 `-q` 被分配给 `--query <KEY=VALUE>`（URL 查询参数），因此在 `cnb api` 中过滤响应请始终使用长选项 **`--jq <EXPR>`**。
+3. **`cnb api` 参数一致**：在 `cnb api` 中，`-q / --jq <EXPR>` 同样用于 jq 过滤，URL 查询参数使用 **`-Q / --query <KEY=VALUE>`**。
 
 #### 常用 `--jq` 实战速查
 
@@ -123,8 +123,8 @@ cnb ws list --status running -q '.list | length'
 # 4. 查找当前仓库 main 分支正在运行的开发机 SN
 cnb ws list -q '.list[] | select(.status == "running" and .branch == "main") | .sn'
 
-# 5. 在 cnb api 中结合 -q（查询参数）与 --jq（响应过滤）
-cnb api /user/issues -q state=open -q page_size=50 --jq '.[].title'
+# 5. 在 cnb api 中结合 -Q（查询参数）与 -q（响应过滤）
+cnb api /user/issues -Q state=open -Q page_size=50 -q '.[].title'
 ```
 
 ---
@@ -180,7 +180,7 @@ CNB 列表接口默认按页返回数据。`cnb` 提供一致的分页控制选�
 - **`--paginate`**：自动循环请求所有分页（`page=1, 2, ...`，每页 100 条），直到服务端返回不足一页或无更多数据为止，并将所有页合并为单一 JSON 数组或完整表格输出。
 - **`cnb api` 分页节流**：在对底层接口执行大批量全量拉取时，可附加 `--sleep <SECONDS>` 在每两页请求之间休眠，避免触发网关限流：
   ```bash
-  cnb api /my-org/my-repo/-/issues --paginate --sleep 1 --jq '.[].number'
+  cnb api /my-org/my-repo/-/issues --paginate --sleep 1 -q '.[].number'
   ```
 
 ---
@@ -194,6 +194,7 @@ CNB 列表接口默认按页返回数据。`cnb` 提供一致的分页控制选�
 | **多候选目标选择**（如未传 `SN` 且同仓库存在多个运行中开发机，或多个 JetBrains IDE） | 在 `stderr` 弹出编号菜单（支持输入序号 `1..N`、回车选默认项、或输入关键字模糊过滤） | **绝不阻塞等待输入**，立即返回退出码 `2` 并提示传入显式标识符（如 `--sn` 或 `--jetbrains-ide`） |
 | **危险操作确认**（如 `repo delete`、`label delete`、`release delete`、`ws delete`） | 在 `stderr` 询问 `[y/N]` | 建议显式传入 `-y / --yes`（`ws delete` 使用 `-f / --force`）明确授权执行 |
 | **长文本输入**（如 `pr create`、`issue comment`、`ai chat`、`npc run`） | 支持 `--editor` 唤起 `$EDITOR` / `cfg.editor` | 支持 `-F / --body-file -`、`--prompt-file -` 或直接通过管道 `cat note.md \| cnb pr comment 42` 从 `stdin` 读取 |
+| **默认表格与 JSON** | `UTF8_FULL` 彩色边框表格；`--json` 格式化缩进 | 自动输出紧凑无边框 TSV 或单行紧凑 JSON（省略 `null` 字段与表格末尾提示行） |
 | **颜色与进度条** | 自动启用 ANSI 彩色表格与 `indicatif` 动态 Spinner（写往 `stderr`） | `stdout` 重定向时自动关闭 ANSI 颜色（或通过 `NO_COLOR=1`、`CLICOLOR=0`、`--no-color` 强制关闭） |
 
 ---
