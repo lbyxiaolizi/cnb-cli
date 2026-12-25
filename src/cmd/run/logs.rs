@@ -1,7 +1,7 @@
 //! Pipeline stage log fetching and rendering (`cnb run logs`).
 
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
+use base64::engine::general_purpose::STANDARD;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 use serde_json::Value;
@@ -55,7 +55,10 @@ pub(super) async fn logs(args: &LogsArgs, ctx: &Context) -> Result<()> {
         wait_for_terminal(ctx, &repo, &sn).await?;
     }
 
-    let status_path = ctx.repo_path(&repo, &format!("build/status/{sn}"));
+    let status_path = ctx.repo_path(
+        &repo,
+        &format!("build/status/{}", util::encode_segment(&sn)),
+    );
     let status: BuildStatus = ctx.client.get(&status_path, &[]).await?;
     let summary = summarize(&sn, &status);
 
@@ -118,6 +121,7 @@ pub async fn collect_run_logs(
 ) -> Result<Vec<StageLog>> {
     let mut fallback_cache: FxHashMap<String, Option<String>> = FxHashMap::default();
     let mut stages = Vec::new();
+    let enc_sn = util::encode_segment(sn);
 
     for pipeline in &summary.pipelines {
         if let Some(want) = opts.pipeline
@@ -129,8 +133,13 @@ pub async fn collect_run_logs(
         if pipeline_key.is_empty() {
             continue;
         }
+        let enc_pipeline = util::encode_segment(&pipeline_key);
 
         let mut matched_in_pipeline = false;
+        let mut any_non_empty_stage = false;
+        let mut pipeline_stages = Vec::new();
+        let mut first_stage_err: Option<Error> = None;
+
         for stage in &pipeline.stages {
             if let Some(want) = opts.stage
                 && !matches_any(want, stage.id.as_deref(), stage.name.as_deref())
@@ -146,11 +155,12 @@ pub async fn collect_run_logs(
             }
             matched_in_pipeline = true;
 
+            let enc_stage = util::encode_segment(&stage_key);
             let path = ctx.repo_path(
                 repo,
-                &format!("build/logs/stage/{sn}/{pipeline_key}/{stage_key}"),
+                &format!("build/logs/stage/{enc_sn}/{enc_pipeline}/{enc_stage}"),
             );
-            let (status, duration, mut log) = match ctx.client.get::<BuildStage>(&path, &[]).await {
+            match ctx.client.get::<BuildStage>(&path, &[]).await {
                 Ok(detail) => {
                     let status = normalize_status(
                         detail
@@ -160,14 +170,6 @@ pub async fn collect_run_logs(
                             .or(stage.status.as_deref()),
                     );
                     let mut log = stage_content(&detail);
-                    if log.trim().is_empty()
-                        && opts.allow_fallback
-                        && let Some(full) =
-                            fetch_pipeline_fallback(ctx, repo, &pipeline_key, &mut fallback_cache)
-                                .await
-                    {
-                        log = full;
-                    }
                     if let Some(err) = detail.error.as_deref().filter(|e| !e.trim().is_empty()) {
                         let err_trimmed = err.trim_end();
                         if !log.contains(err_trimmed) {
@@ -178,42 +180,42 @@ pub async fn collect_run_logs(
                             log.push('\n');
                         }
                     }
-                    (status, detail.duration.or(stage.duration), log)
+                    if !log.trim().is_empty() {
+                        any_non_empty_stage = true;
+                    }
+                    pipeline_stages.push(StageLog {
+                        pipeline: pipeline.display_name().to_string(),
+                        stage: stage.display_name().to_string(),
+                        status,
+                        duration: detail.duration.or(stage.duration),
+                        log: tail_lines(&log, opts.tail),
+                    });
                 }
                 Err(err) => {
-                    if opts.allow_fallback
-                        && let Some(full) =
-                            fetch_pipeline_fallback(ctx, repo, &pipeline_key, &mut fallback_cache)
-                                .await
-                    {
-                        (
-                            normalize_status(stage.status.as_deref()),
-                            stage.duration,
-                            full,
-                        )
-                    } else if opts.ignore_missing_stages {
-                        continue;
-                    } else {
-                        return Err(err);
+                    if first_stage_err.is_none() {
+                        first_stage_err = Some(err);
                     }
                 }
-            };
-            log = tail_lines(&log, opts.tail);
-            stages.push(StageLog {
-                pipeline: pipeline.display_name().to_string(),
-                stage: stage.display_name().to_string(),
-                status,
-                duration,
-                log,
-            });
+            }
         }
 
-        let need_pipeline_fallback = opts.allow_fallback
+        if any_non_empty_stage {
+            if let Some(err) = first_stage_err
+                && !opts.ignore_missing_stages
+            {
+                return Err(err);
+            }
+            stages.extend(pipeline_stages);
+            continue;
+        }
+
+        let can_fallback = opts.allow_fallback
             && opts.stage.is_none()
-            && !matched_in_pipeline
-            && ((!opts.failed_only && pipeline.stages.is_empty())
+            && (matched_in_pipeline
+                || (!opts.failed_only && pipeline.stages.is_empty())
                 || (opts.failed_only && is_failed_status(pipeline.status.as_deref())));
-        if need_pipeline_fallback
+
+        if can_fallback
             && let Some(full) =
                 fetch_pipeline_fallback(ctx, repo, &pipeline_key, &mut fallback_cache).await
         {
@@ -224,6 +226,15 @@ pub async fn collect_run_logs(
                 duration: pipeline.duration,
                 log: tail_lines(&full, opts.tail),
             });
+            continue;
+        }
+
+        if let Some(err) = first_stage_err {
+            if !opts.ignore_missing_stages {
+                return Err(err);
+            }
+        } else {
+            stages.extend(pipeline_stages);
         }
     }
 
@@ -239,14 +250,21 @@ async fn fetch_pipeline_fallback(
     if let Some(cached) = cache.get(pipeline_key) {
         return cached.clone();
     }
-    let path = ctx.repo_path(repo, &format!("build/logs/{pipeline_key}"));
-    let fetched = ctx
-        .client
-        .get_text(&path, &[])
-        .await
-        .ok()
-        .map(|raw| decode_full_pipeline_log(&raw))
-        .filter(|text| !text.trim().is_empty());
+    let enc_key = util::encode_segment(pipeline_key);
+    let candidates = [
+        ctx.repo_path(repo, &format!("build/runner/download/log/{enc_key}")),
+        ctx.repo_path(repo, &format!("build/logs/{enc_key}")),
+    ];
+    let mut fetched = None;
+    for path in candidates {
+        if let Ok(raw) = ctx.client.get_text(&path, &[]).await {
+            let decoded = decode_full_pipeline_log(&raw);
+            if !decoded.trim().is_empty() {
+                fetched = Some(decoded);
+                break;
+            }
+        }
+    }
     cache.insert(pipeline_key.to_string(), fetched.clone());
     fetched
 }
@@ -259,18 +277,27 @@ pub fn decode_full_pipeline_log(raw: &str) -> String {
     }
     let decoded = match serde_json::from_str::<Value>(trimmed) {
         Ok(Value::Null) => String::new(),
-        Ok(val) => {
-            let candidate = val.get("data").and_then(Value::as_str).or_else(|| {
-                val.get("data")
+        Ok(Value::String(s)) => decode_base64_or_raw(&s),
+        Ok(Value::Array(items)) => {
+            let lines: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+            if lines.is_empty() {
+                String::new()
+            } else {
+                lines.join("\n")
+            }
+        }
+        Ok(Value::Object(map)) => {
+            let candidate = map.get("data").and_then(Value::as_str).or_else(|| {
+                map.get("data")
                     .and_then(|d| d.get("data"))
                     .and_then(Value::as_str)
             });
             match candidate {
                 Some(b64) => decode_base64_or_raw(b64),
-                None => serde_json::to_string_pretty(&val).unwrap_or_else(|_| trimmed.to_string()),
+                None => String::new(),
             }
         }
-        Err(_) => raw.to_string(),
+        Ok(Value::Bool(_) | Value::Number(_)) | Err(_) => raw.to_string(),
     };
     ensure_trailing_newline(decoded)
 }
@@ -280,12 +307,30 @@ fn decode_base64_or_raw(input: &str) -> String {
     if compact.is_empty() {
         return String::new();
     }
-    STANDARD
-        .decode(&compact)
-        .or_else(|_| STANDARD_NO_PAD.decode(&compact))
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .unwrap_or_else(|| input.to_string())
+    if !compact.len().is_multiple_of(4) {
+        return input.to_string();
+    }
+    let Ok(bytes) = STANDARD.decode(&compact) else {
+        return input.to_string();
+    };
+    let Ok(decoded) = String::from_utf8(bytes) else {
+        return input.to_string();
+    };
+    if !is_plausible_decoded_log(&decoded) {
+        return input.to_string();
+    }
+    if compact.len() == 4 && !compact.ends_with('=') && !decoded.contains('\n') {
+        return input.to_string();
+    }
+    decoded
+}
+
+fn is_plausible_decoded_log(text: &str) -> bool {
+    !text.is_empty()
+        && !text.chars().any(|c| {
+            let code = c as u32;
+            code == 0 || code == 0x7f || (code < 0x20 && !matches!(c, '\n' | '\r' | '\t' | '\x1b'))
+        })
 }
 
 /// Keep at most the last `max_lines` lines, noting how many earlier lines were omitted
@@ -296,15 +341,26 @@ pub fn tail_lines(text: &str, max_lines: Option<usize>) -> String {
     if limit == 0 {
         return String::new();
     }
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.len() <= limit {
+    let body = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text);
+    if body.is_empty() {
         return text.to_string();
     }
-    let omitted = lines.len() - limit;
-    format!(
-        "... (omitted {omitted} earlier lines)\n{}\n",
-        lines[omitted..].join("\n")
-    )
+    let Some((split_idx, _)) = body.rmatch_indices('\n').nth(limit - 1) else {
+        return text.to_string();
+    };
+    let omitted = 1 + body[..split_idx].bytes().filter(|&b| b == b'\n').count();
+    let tail = &body[split_idx + 1..];
+    if tail.contains('\r') {
+        format!(
+            "... (omitted {omitted} earlier lines)\n{}\n",
+            tail.replace("\r\n", "\n")
+        )
+    } else {
+        format!("... (omitted {omitted} earlier lines)\n{tail}\n")
+    }
 }
 
 /// Format collected stage logs for human display
@@ -468,11 +524,31 @@ mod tests {
             decode_full_pipeline_log(&format!(r#"{{"data":{{"data":"{encoded}"}}}}"#)),
             "fallback line 1\nfallback line 2\n"
         );
+        let utf8_encoded = STANDARD.encode("🚀 编译失败: 找不到标识符\n第 2 行\n");
+        assert_eq!(
+            decode_full_pipeline_log(&format!(r#"{{"data":"{utf8_encoded}"}}"#)),
+            "🚀 编译失败: 找不到标识符\n第 2 行\n"
+        );
         assert_eq!(
             decode_full_pipeline_log(r#"{"data":"plain raw"}"#),
             "plain raw\n"
         );
         assert_eq!(decode_full_pipeline_log(r#"{"data":"ok"}"#), "ok\n");
+        for token in [
+            "DEAD", "CAFE", "BEEF", "FEED", "AAAA\n", "0004", "0404", "PASS",
+        ] {
+            let payload = serde_json::json!({ "data": token }).to_string();
+            assert_eq!(
+                decode_full_pipeline_log(&payload),
+                format!("{}\n", token.trim_end_matches('\n')),
+                "plaintext token {token:?} must not be corrupted by false-positive base64 decode"
+            );
+        }
+        assert_eq!(decode_full_pipeline_log(r#"{"data":null}"#), "");
+        assert_eq!(
+            decode_full_pipeline_log(r#"{"code":404,"errmsg":"not found"}"#),
+            ""
+        );
         assert_eq!(decode_full_pipeline_log("raw text"), "raw text\n");
         assert_eq!(decode_full_pipeline_log("null"), "");
         assert_eq!(decode_full_pipeline_log("   "), "");
@@ -483,10 +559,17 @@ mod tests {
         let text = "l1\nl2\nl3\nl4\n";
         assert_eq!(tail_lines(text, None), text);
         assert_eq!(tail_lines(text, Some(10)), text);
+        assert_eq!(tail_lines(text, Some(4)), text);
         assert_eq!(tail_lines(text, Some(0)), "");
         assert_eq!(
             tail_lines(text, Some(2)),
             "... (omitted 2 earlier lines)\nl3\nl4\n"
+        );
+
+        let utf8 = "🦀 第一行\n🚀 第二行\n🔥 第三行";
+        assert_eq!(
+            tail_lines(utf8, Some(2)),
+            "... (omitted 1 earlier lines)\n🚀 第二行\n🔥 第三行\n"
         );
     }
 

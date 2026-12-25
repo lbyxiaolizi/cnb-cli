@@ -128,12 +128,13 @@ impl DetectedRepoEnv {
     }
 }
 
-/// Detect repository environment locally when `ctx.cwd` checks out `repo`, else via API.
+/// Detect repository environment locally when `ctx.cwd` checks out `repo` on the target branch, else via API.
 pub async fn detect_repo_env(
     ctx: &Context,
     repo_ref: &RepoRef,
     branch: Option<&str>,
 ) -> DetectedRepoEnv {
+    let mut local_root_for_detached_fallback = None;
     if let Some(root) = repo::find_repo_root(&ctx.cwd) {
         let local_matches = repo::resolve(None, ctx.host(), &ctx.cwd)
             .ok()
@@ -142,23 +143,39 @@ pub async fn detect_repo_env(
                     && local.name.eq_ignore_ascii_case(&repo_ref.name)
             });
         if local_matches {
-            return DetectedRepoEnv::from_local_dir(&root);
+            let local_branch = workspace::lifecycle::detect_local_branch(&ctx.cwd);
+            match (workspace::non_empty(branch), local_branch.as_deref()) {
+                (None, _) => return DetectedRepoEnv::from_local_dir(&root),
+                (Some(req_b), Some(loc_b)) if req_b == loc_b => {
+                    return DetectedRepoEnv::from_local_dir(&root);
+                }
+                (Some(_), None) => {
+                    local_root_for_detached_fallback = Some(root);
+                }
+                (Some(_), Some(_)) => {}
+            }
         }
     }
 
-    detect_repo_env_remote(ctx, repo_ref, branch).await
+    if let Some(remote) = detect_repo_env_remote(ctx, repo_ref, branch).await {
+        return remote;
+    }
+    if let Some(root) = local_root_for_detached_fallback {
+        return DetectedRepoEnv::from_local_dir(&root);
+    }
+    DetectedRepoEnv::default()
 }
 
 async fn detect_repo_env_remote(
     ctx: &Context,
     repo_ref: &RepoRef,
     branch: Option<&str>,
-) -> DetectedRepoEnv {
+) -> Option<DetectedRepoEnv> {
     let mut detected = DetectedRepoEnv::default();
     let query = crate::query!("ref" => branch);
     let root_path = ctx.repo_path(repo_ref, "git/contents");
     let Ok(root_listing) = ctx.client.get::<Content>(&root_path, &query).await else {
-        return detected;
+        return None;
     };
 
     let mut has_cnb_yml = false;
@@ -218,7 +235,7 @@ async fn detect_repo_env_remote(
         }
     }
 
-    detected
+    Some(detected)
 }
 
 fn decode_base64_content(content: &Content) -> Option<String> {

@@ -5,7 +5,7 @@
 
     rust = {
       enable = true;
-      channel = "nightly";
+      channel = "stable";
       components = [
         "rustc"
         "cargo"
@@ -14,7 +14,7 @@
         "rust-analyzer"
         "rust-src"
       ];
-      cranelift.enable = pkgs.stdenv.hostPlatform.isLinux;
+      cranelift.enable = false;
       wild.enable = pkgs.stdenv.hostPlatform.isLinux;
     };
   };

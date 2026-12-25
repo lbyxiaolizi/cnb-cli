@@ -318,6 +318,15 @@ pub fn build_remote_exec_script(
     segments.join(" && ")
 }
 
+fn validate_exec_workdir(workdir: &str) -> Result<&str> {
+    if workdir.trim().is_empty() {
+        return Err(Error::Usage {
+            message: "--workdir cannot be empty".into(),
+        });
+    }
+    Ok(workdir)
+}
+
 /// Entrypoint for `cnb workspace exec`.
 pub async fn run_exec(args: &ExecArgs, ctx: &Context) -> Result<()> {
     if args.command.is_empty() || (args.command.len() == 1 && args.command[0].trim().is_empty()) {
@@ -325,6 +334,7 @@ pub async fn run_exec(args: &ExecArgs, ctx: &Context) -> Result<()> {
             message: "command cannot be empty".into(),
         });
     }
+    validate_exec_workdir(&args.workdir)?;
     let env_pairs = parse_env_assignments(&args.env)?;
 
     let auto_start = args.auto_start || args.profile.is_some();
@@ -421,11 +431,31 @@ pub fn parse_cp_operand(raw: &str) -> Result<CpOperand> {
         });
     }
     let Some(remote_tail) = raw.strip_prefix("remote:") else {
-        return Ok(CpOperand::Local(raw.to_string()));
+        return Ok(CpOperand::Local(sanitize_local_scp_path(raw)));
     };
     Ok(CpOperand::Remote(normalize_remote_workspace_path(
         remote_tail,
     )))
+}
+
+fn sanitize_local_scp_path(raw: &str) -> String {
+    if raw.starts_with('/') || raw.starts_with('\\') || is_windows_drive_path(raw) {
+        return raw.to_string();
+    }
+    let first_seg = raw.split(['/', '\\']).next().unwrap_or(raw);
+    if first_seg.contains(':') {
+        format!("./{raw}")
+    } else {
+        raw.to_string()
+    }
+}
+
+fn is_windows_drive_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
 }
 
 fn normalize_remote_workspace_path(tail: &str) -> String {
@@ -593,6 +623,26 @@ mod tests {
             parse_cp_operand("C:\\Users\\dev\\a.txt").unwrap(),
             CpOperand::Local("C:\\Users\\dev\\a.txt".into())
         );
+        assert_eq!(
+            parse_cp_operand("D:/work/a.txt").unwrap(),
+            CpOperand::Local("D:/work/a.txt".into())
+        );
+        assert_eq!(
+            parse_cp_operand("foo:bar.txt").unwrap(),
+            CpOperand::Local("./foo:bar.txt".into())
+        );
+        assert_eq!(
+            parse_cp_operand("host:dir/file.txt").unwrap(),
+            CpOperand::Local("./host:dir/file.txt".into())
+        );
+        assert_eq!(
+            parse_cp_operand("./foo:bar.txt").unwrap(),
+            CpOperand::Local("./foo:bar.txt".into())
+        );
+        assert_eq!(
+            parse_cp_operand("sub/foo:bar.txt").unwrap(),
+            CpOperand::Local("sub/foo:bar.txt".into())
+        );
 
         let upload = build_scp_args(
             &ep,
@@ -668,6 +718,9 @@ mod tests {
         assert!(parse_env_assignments(&["BAD-KEY=1".into()]).is_err());
         assert!(parse_env_assignments(&["123=1".into()]).is_err());
         assert!(parse_env_assignments(&["MISSING_EQUALS".into()]).is_err());
+        assert!(validate_exec_workdir("/workspace").is_ok());
+        assert!(validate_exec_workdir("").is_err());
+        assert!(validate_exec_workdir("   ").is_err());
     }
 
     #[test]

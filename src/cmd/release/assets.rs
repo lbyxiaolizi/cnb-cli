@@ -1,7 +1,7 @@
 //! Release asset download, three-step upload, and deletion.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -53,6 +53,10 @@ pub(super) async fn download(args: &DownloadArgs, ctx: &Context) -> Result<()> {
         });
     }
 
+    for asset in &selected {
+        validate_asset_filename(asset.name.as_deref().unwrap_or_default())?;
+    }
+
     util::confirm_destructive(
         args.yes || selected.len() <= 1,
         &format!("Download {} assets to disk?", selected.len()),
@@ -67,7 +71,7 @@ pub(super) async fn download(args: &DownloadArgs, ctx: &Context) -> Result<()> {
     }
 
     for asset in selected {
-        let name = asset.name.as_deref().unwrap_or_default();
+        let name = validate_asset_filename(asset.name.as_deref().unwrap_or_default())?;
         let path = ctx.repo_path(
             &repo,
             &format!(
@@ -278,6 +282,26 @@ fn find_asset<'a>(release: &'a Release, selector: &str) -> Option<&'a ReleaseAss
         .find(|a| asset_id_string(a) == selector || a.name.as_deref() == Some(selector))
 }
 
+fn validate_asset_filename(raw: &str) -> Result<&str> {
+    if raw.trim().is_empty()
+        || raw == "."
+        || raw == ".."
+        || raw.contains(['/', '\\', ':'])
+        || raw.chars().any(char::is_control)
+    {
+        return Err(Error::Usage {
+            message: format!("refusing unsafe release asset filename \"{raw}\""),
+        });
+    }
+    let mut components = Path::new(raw).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(raw),
+        _ => Err(Error::Usage {
+            message: format!("refusing unsafe release asset filename \"{raw}\""),
+        }),
+    }
+}
+
 fn asset_id_string(asset: &ReleaseAsset) -> String {
     match &asset.id {
         Some(Value::String(s)) => s.clone(),
@@ -369,5 +393,38 @@ mod tests {
         let parsed: UploadUrlResponse = serde_json::from_str("{}").unwrap();
         assert!(parsed.upload_url.is_none());
         assert!(parsed.verify_url.is_none());
+    }
+
+    #[test]
+    fn asset_filename_validation_blocks_path_traversal() {
+        assert_eq!(
+            validate_asset_filename("cnb-v0.1.0-aarch64-apple-darwin.tar.gz").unwrap(),
+            "cnb-v0.1.0-aarch64-apple-darwin.tar.gz"
+        );
+        assert_eq!(
+            validate_asset_filename("SHA256SUMS.txt").unwrap(),
+            "SHA256SUMS.txt"
+        );
+
+        for unsafe_name in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "../../.ssh/authorized_keys",
+            "../.bashrc",
+            "/tmp/evil",
+            "C:\\evil",
+            "C:evil",
+            "..\\evil",
+            "sub/file.tar.gz",
+            "bad\0name.tar.gz",
+            "bad\nname.tar.gz",
+        ] {
+            assert!(
+                validate_asset_filename(unsafe_name).is_err(),
+                "expected `{unsafe_name:?}` to be rejected"
+            );
+        }
     }
 }

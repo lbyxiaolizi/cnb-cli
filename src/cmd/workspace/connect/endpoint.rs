@@ -316,7 +316,8 @@ impl SshEndpoint {
 
     /// Shell-safe `ssh ...` transport command string passed to `rsync -e`.
     pub fn rsync_rsh_command(&self, known_hosts: &Path) -> String {
-        let args = self.base_ssh_args(known_hosts);
+        let normalized_kh = known_hosts.to_string_lossy().replace('\\', "/");
+        let args = self.base_ssh_args(Path::new(&normalized_kh));
         let mut parts = Vec::with_capacity(args.len() + 1);
         parts.push("ssh");
         parts.extend(args.iter().map(String::as_str));
@@ -905,6 +906,17 @@ mod tests {
         assert!(cfg_spaced.contains("Host cnb-ws-42\n"));
         assert!(
             cfg_spaced.contains("  UserKnownHostsFile \"/Users/Alice Smith/.cnb/known_hosts\"")
+        );
+
+        let win_kh = Path::new(r"C:\Users\O'Connor\.cnb\known_hosts");
+        let rsh = ep.rsync_rsh_command(win_kh);
+        assert!(
+            rsh.contains("C:/Users/"),
+            "expected Windows backslashes normalized to `/` in rsync -e: {rsh}"
+        );
+        assert!(
+            !rsh.contains(r"\\"),
+            "rsync -e must not contain doubled backslashes: {rsh}"
         );
     }
 

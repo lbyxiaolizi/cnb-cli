@@ -3,6 +3,7 @@
 use std::env;
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -10,6 +11,19 @@ use tokio::process::Command;
 use super::{guide, output};
 use crate::auth::Auth;
 use crate::config::Config;
+
+/// Hard wall-clock timeout for a single `cnb` subprocess invoked via MCP (2 minutes).
+const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub(super) struct SubprocessContext<'a> {
+    pub work_dir: &'a Path,
+    pub target_cfg: &'a Config,
+    pub repo_override: Option<&'a str>,
+    pub clear_host_env: bool,
+    pub debug: bool,
+    pub pre_refresh_token: bool,
+    pub spill_dir: &'a Path,
+}
 
 pub(super) fn tool_definitions() -> Vec<Value> {
     vec![
@@ -76,7 +90,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "cnb_run",
             "title": "Run CNB CLI Command",
-            "description": "Execute any `cnb` CLI command directly without a shell (e.g. `[\"pr\", \"list\", \"--json\"]`, `[\"issue\", \"create\", \"-t\", \"Title\", \"-b\", \"Body\"]`, `[\"run\", \"list\", \"--json\"]`). Blocks recursive `mcp` and interactive `auth login`. Outputs >100KB are cleanly truncated with the full log saved to a temp file.",
+            "description": "Execute any `cnb` CLI command directly without a shell (e.g. `[\"pr\", \"list\", \"--json\"]`, `[\"issue\", \"create\", \"--title\", \"Title\", \"-b\", \"Body\"]`, `[\"run\", \"list\", \"--json\"]`). Blocks recursive `mcp`, interactive `auth login`, and infinite streaming/tunnel commands. Outputs >100KB are cleanly truncated with the full log saved to a private temp file.",
             "inputSchema": {
                 "type": "object",
                 "required": ["args"],
@@ -89,6 +103,10 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "cwd": {
                         "type": "string",
                         "description": "Working directory for git repository inference and relative file paths."
+                    },
+                    "host": {
+                        "type": "string",
+                        "description": "Explicit CNB hostname override (e.g. `cnb.cool`)."
                     }
                 }
             }
@@ -132,6 +150,10 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "cwd": {
                         "type": "string",
                         "description": "Local working directory."
+                    },
+                    "host": {
+                        "type": "string",
+                        "description": "Explicit CNB hostname override."
                     }
                 }
             },
@@ -175,6 +197,10 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "cwd": {
                         "type": "string",
                         "description": "Local repository checkout directory."
+                    },
+                    "host": {
+                        "type": "string",
+                        "description": "Explicit CNB hostname override."
                     }
                 }
             }
@@ -201,6 +227,10 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "cwd": {
                         "type": "string",
                         "description": "Local git checkout directory to sync from."
+                    },
+                    "host": {
+                        "type": "string",
+                        "description": "Explicit CNB hostname override."
                     }
                 }
             }
@@ -241,15 +271,44 @@ pub(super) fn parse_string_array(
     Ok(values)
 }
 
-pub(super) async fn execute_cnb_subprocess(
-    args: &[String],
-    work_dir: &Path,
-    target_cfg: &Config,
-    debug: bool,
-    pre_refresh_token: bool,
-) -> Value {
-    if pre_refresh_token {
-        let _ = Auth::new(target_cfg.clone(), debug).resolve_fresh().await;
+fn args_before_separator(args: &[String]) -> &[String] {
+    match args.iter().position(|a| a == "--") {
+        Some(pos) => &args[..pos],
+        None => args,
+    }
+}
+
+fn has_host_flag(args: &[String]) -> bool {
+    args_before_separator(args)
+        .iter()
+        .any(|a| a == "--host" || a.starts_with("--host="))
+}
+
+fn has_repo_flag(args: &[String]) -> bool {
+    args_before_separator(args).iter().any(|a| {
+        a == "-R"
+            || a == "--repo"
+            || (a.starts_with("-R") && a.len() > 2)
+            || a.starts_with("--repo=")
+    })
+}
+
+fn has_explicit_json_flag(args: &[String]) -> bool {
+    args_before_separator(args).iter().any(|a| {
+        a == "--json"
+            || a.starts_with("--json=")
+            || a == "-q"
+            || a == "--jq"
+            || (a.starts_with("-q") && a.len() > 2)
+            || a.starts_with("--jq=")
+    })
+}
+
+pub(super) async fn execute_cnb_subprocess(args: &[String], ctx: &SubprocessContext<'_>) -> Value {
+    if ctx.pre_refresh_token {
+        let _ = Auth::new(ctx.target_cfg.clone(), ctx.debug)
+            .resolve_fresh()
+            .await;
     }
 
     let exe = match env::current_exe() {
@@ -257,27 +316,45 @@ pub(super) async fn execute_cnb_subprocess(
         Err(e) => return output::tool_err(format!("could not locate current cnb executable: {e}")),
     };
 
-    let mut full_args = Vec::with_capacity(args.len() + 2);
-    let has_host_flag = args
-        .iter()
-        .any(|a| a == "--host" || a.starts_with("--host="));
-    if !has_host_flag && !target_cfg.host.is_empty() {
+    let mut full_args = Vec::with_capacity(args.len() + 4);
+    if !has_host_flag(args) && !ctx.target_cfg.host.is_empty() {
         full_args.push("--host".to_string());
-        full_args.push(target_cfg.host.clone());
+        full_args.push(ctx.target_cfg.host.clone());
+    }
+    if let Some(repo) = ctx.repo_override.and_then(|r| super::clean_opt(Some(r)))
+        && !has_repo_flag(args)
+    {
+        full_args.push("--repo".to_string());
+        full_args.push(repo);
     }
     full_args.extend(args.iter().cloned());
 
     let mut cmd = Command::new(&exe);
     cmd.args(&full_args)
-        .current_dir(work_dir)
+        .current_dir(ctx.work_dir)
         .env("NO_COLOR", "1")
+        .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let proc_out = match cmd.output().await {
-        Ok(o) => o,
-        Err(e) => return output::tool_err(format!("failed to execute cnb subprocess: {e}")),
+    if ctx.clear_host_env {
+        cmd.env_remove("CNB_API_ENDPOINT");
+        cmd.env_remove("CNB_HOST");
+    }
+    if !has_explicit_json_flag(args) {
+        cmd.env("CNB_FORMAT", "table");
+    }
+
+    let proc_out = match tokio::time::timeout(SUBPROCESS_TIMEOUT, cmd.output()).await {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => return output::tool_err(format!("failed to execute cnb subprocess: {e}")),
+        Err(_) => {
+            return output::tool_err(format!(
+                "cnb subprocess timed out after {}s and was terminated",
+                SUBPROCESS_TIMEOUT.as_secs()
+            ));
+        }
     };
 
     let stdout = String::from_utf8_lossy(&proc_out.stdout);
@@ -289,9 +366,8 @@ pub(super) async fn execute_cnb_subprocess(
         (true, true) => "(no output)".to_string(),
     };
 
-    let spill_dir = env::temp_dir().join("cnb-mcp");
     let (rendered, _) =
-        output::truncate_large_output(&combined, output::MAX_INLINE_OUTPUT_BYTES, &spill_dir);
+        output::truncate_large_output(&combined, output::MAX_INLINE_OUTPUT_BYTES, ctx.spill_dir);
 
     if proc_out.status.success() {
         output::tool_ok(rendered)
@@ -301,7 +377,7 @@ pub(super) async fn execute_cnb_subprocess(
     }
 }
 
-/// Reject recursive `mcp` invocation and interactive `auth login` inside `cnb_run`.
+/// Reject recursive `mcp` invocation, interactive `auth login`, and infinite tunnel/streaming commands.
 pub(super) fn validate_cnb_run_args(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
         return Err(
@@ -309,15 +385,46 @@ pub(super) fn validate_cnb_run_args(args: &[String]) -> Result<(), String> {
         );
     }
 
-    let has_help = args.iter().any(|a| a == "--help" || a == "-h");
+    let head = args_before_separator(args);
+    let mut has_help = false;
+    let mut has_ssh_config = false;
+    let mut has_follow = false;
     let mut positionals = Vec::new();
     let mut idx = 0usize;
-    while idx < args.len() {
-        let tok = args[idx].as_str();
-        if tok == "--" {
-            break;
+    while idx < head.len() {
+        let tok = head[idx].as_str();
+        if tok == "--help" || tok == "-h" {
+            has_help = true;
+            idx += 1;
+            continue;
         }
-        if matches!(tok, "-R" | "--repo" | "--host") {
+        if tok == "--config" {
+            has_ssh_config = true;
+            idx += 1;
+            continue;
+        }
+        if tok == "-f" || tok == "--follow" {
+            has_follow = true;
+            idx += 1;
+            continue;
+        }
+        if matches!(
+            tok,
+            "-R" | "--repo"
+                | "--host"
+                | "-H"
+                | "--hostname"
+                | "--client-id"
+                | "-s"
+                | "--scopes"
+                | "--pipeline"
+                | "--stage"
+                | "-b"
+                | "--branch"
+                | "--sn"
+                | "-w"
+                | "--workdir"
+        ) {
             idx += 2;
             continue;
         }
@@ -329,6 +436,8 @@ pub(super) fn validate_cnb_run_args(args: &[String]) -> Result<(), String> {
         idx += 1;
     }
 
+    const WS_ALIASES: &[&str] = &["workspace", "ws", "cs", "dev", "codespace"];
+
     match positionals.as_slice() {
         ["mcp", ..] => {
             Err("cannot start a nested `cnb mcp` server from inside `cnb_run`".into())
@@ -339,6 +448,18 @@ pub(super) fn validate_cnb_run_args(args: &[String]) -> Result<(), String> {
         ["auth", "login", ..] if !has_help => Err(
             "interactive `cnb auth login` is blocked in `cnb_run`; call the `cnb_login` tool instead"
                 .into(),
+        ),
+        [ws, "ssh", ..] if WS_ALIASES.contains(ws) && !has_help && !has_ssh_config => Err(
+            "interactive `cnb ws ssh` is blocked in `cnb_run`; use `cnb_ws_exec` to run remote commands or pass `--config`".into(),
+        ),
+        [ws, "ports", "forward", ..] if WS_ALIASES.contains(ws) && !has_help => Err(
+            "long-running `cnb ws ports forward` SSH tunnels cannot run inside `cnb_run`; use `cnb ws ports preview` or run port forwarding in a terminal".into(),
+        ),
+        ["run", "logs", ..] if has_follow && !has_help => Err(
+            "streaming `cnb run logs --follow` is blocked in `cnb_run`; omit `-f/--follow` or use `cnb run watch --timeout <SECS>`".into(),
+        ),
+        [ws, "logs", ..] if WS_ALIASES.contains(ws) && has_follow && !has_help => Err(
+            "streaming `cnb ws logs --follow` is blocked in `cnb_run`; omit `-f/--follow` to fetch current stage logs".into(),
         ),
         _ => Ok(()),
     }
@@ -420,6 +541,25 @@ mod tests {
             validate_cnb_run_args(&["-R".into(), "cnb/cli".into(), "auth".into(), "login".into()])
                 .is_err()
         );
+        // `--help` after `--` or as a flag value must not bypass interactive login blocking
+        assert!(
+            validate_cnb_run_args(&["auth".into(), "login".into(), "--".into(), "--help".into()])
+                .is_err()
+        );
+        assert!(
+            validate_cnb_run_args(&["auth".into(), "login".into(), "-s".into(), "--help".into()])
+                .is_err()
+        );
+        // Infinite tunnel / interactive SSH / streaming log follow are blocked
+        assert!(validate_cnb_run_args(&["ws".into(), "ssh".into()]).is_err());
+        assert!(validate_cnb_run_args(&["ws".into(), "ssh".into(), "--config".into()]).is_ok());
+        assert!(
+            validate_cnb_run_args(&["ws".into(), "ports".into(), "forward".into(), "3000".into()])
+                .is_err()
+        );
+        assert!(validate_cnb_run_args(&["run".into(), "logs".into(), "-f".into()]).is_err());
+        assert!(validate_cnb_run_args(&["ws".into(), "logs".into(), "--follow".into()]).is_err());
+        assert!(validate_cnb_run_args(&["run".into(), "logs".into(), "cnb-1".into()]).is_ok());
 
         assert!(validate_cnb_run_args(&["auth".into(), "login".into(), "--help".into()]).is_ok());
         assert!(validate_cnb_run_args(&["auth".into(), "status".into()]).is_ok());

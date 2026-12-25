@@ -284,7 +284,7 @@ pub async fn list(args: &ListArgs, ctx: &Context) -> Result<()> {
         args.out.template.as_deref(),
         || {
             if orgs.is_empty() {
-                ctx.out.line("no organizations found");
+                ctx.out.note("no organizations found");
                 return;
             }
             ctx.out.table(|t: &mut Table| {
@@ -443,7 +443,7 @@ pub async fn repos_list(args: &ReposListArgs, ctx: &Context) -> Result<()> {
         args.out.template.as_deref(),
         || {
             if repos.is_empty() {
-                ctx.out.line("no repositories found");
+                ctx.out.note("no repositories found");
                 return;
             }
             ctx.out.table(|t: &mut Table| {
@@ -485,7 +485,7 @@ pub async fn sub_groups_list(args: &SubGroupsListArgs, ctx: &Context) -> Result<
         args.out.template.as_deref(),
         || {
             if orgs.is_empty() {
-                ctx.out.line("no sub-organizations found");
+                ctx.out.note("no sub-organizations found");
                 return;
             }
             ctx.out.table(|t: &mut Table| {
@@ -526,7 +526,7 @@ pub async fn registries_list(args: &RegistriesListArgs, ctx: &Context) -> Result
         args.out.template.as_deref(),
         || {
             if registries.is_empty() {
-                ctx.out.line("no registries found");
+                ctx.out.note("no registries found");
                 return;
             }
             ctx.out.table(|t: &mut Table| {
@@ -570,21 +570,53 @@ pub async fn registries_list(args: &RegistriesListArgs, ctx: &Context) -> Result
 }
 
 pub async fn stars_list(args: &StarsListArgs, ctx: &Context) -> Result<()> {
+    const MAX_STAR_PAGE_SIZE: usize = 100;
+    const MAX_STAR_PAGES: usize = 100;
+
     let group = org::resolve_group(ctx, args.group.as_deref()).await?;
     let filter = normalize_star_filter(&args.filter_type)?;
     let path = format!("{}/-/stars", org::group_base(&group));
-    // Response is an envelope (`{users, total}`), so fetch a single page sized to `--limit`
-    let limit = args
-        .out
-        .limit
-        .unwrap_or(if args.out.paginate { 100 } else { 30 });
-    let query = vec![
-        ("filter_type", filter),
-        ("page", "1".to_string()),
-        ("page_size", limit.max(1).to_string()),
-    ];
-    let page: StarUsers = ctx.client.get(&path, &query).await?;
-    let users = page.users;
+
+    let users = if args.out.limit == Some(0) {
+        Vec::new()
+    } else {
+        let walk = args.out.should_paginate();
+        let unlimited = args.out.paginate && args.out.limit.is_none();
+        let wanted = args.out.limit.unwrap_or(30);
+        let page_size = if walk && unlimited {
+            MAX_STAR_PAGE_SIZE
+        } else {
+            wanted.clamp(1, MAX_STAR_PAGE_SIZE)
+        };
+
+        let mut acc = Vec::new();
+        let mut page_num = 1usize;
+        loop {
+            let query = vec![
+                ("filter_type", filter.clone()),
+                ("page", page_num.to_string()),
+                ("page_size", page_size.to_string()),
+            ];
+            let page: StarUsers = ctx.client.get(&path, &query).await?;
+            let got = page.users.len();
+            let total = page.total.unwrap_or(0).max(0) as usize;
+            acc.extend(page.users);
+
+            if !walk {
+                acc.truncate(wanted);
+                break;
+            }
+            if !unlimited && acc.len() >= wanted {
+                acc.truncate(wanted);
+                break;
+            }
+            if got < page_size || (total > 0 && acc.len() >= total) || page_num >= MAX_STAR_PAGES {
+                break;
+            }
+            page_num += 1;
+        }
+        acc
+    };
 
     util::emit(
         &ctx.out,
@@ -593,7 +625,7 @@ pub async fn stars_list(args: &StarsListArgs, ctx: &Context) -> Result<()> {
         args.out.template.as_deref(),
         || {
             if users.is_empty() {
-                ctx.out.line("no users found");
+                ctx.out.note("no users found");
                 return;
             }
             ctx.out.table(|t: &mut Table| {

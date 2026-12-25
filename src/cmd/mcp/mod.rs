@@ -27,7 +27,8 @@ mod tools;
 pub use framing::Framing;
 #[allow(unused_imports)]
 pub use server::McpServer;
-pub use server::{McpArgs, run};
+#[allow(unused_imports)]
+pub use server::{McpArgs, run, run_with_context};
 
 pub(super) fn clean_opt(value: Option<&str>) -> Option<String> {
     value

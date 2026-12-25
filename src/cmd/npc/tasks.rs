@@ -83,8 +83,12 @@ pub(super) async fn run_npc(args: &NpcRunArgs, ctx: &Context) -> Result<()> {
     }
 
     let sn = super::clean_opt(triggered.sn.as_deref()).unwrap_or_else(|| "-".to_string());
-    let url = super::clean_opt(triggered.build_log_url.as_deref())
-        .unwrap_or_else(|| ctx.repo_url(&repo, &format!("-/build/logs/{sn}")));
+    let url = super::clean_opt(triggered.build_log_url.as_deref()).unwrap_or_else(|| {
+        ctx.repo_url(
+            &repo,
+            &format!("-/build/logs/{}", util::encode_segment(&sn)),
+        )
+    });
 
     let mut watched_status: Option<String> = None;
     let mut watched_stages: Vec<StageLog> = Vec::new();
@@ -175,7 +179,7 @@ async fn watch_and_collect_logs(
     interval: u64,
     budget: u64,
 ) -> Result<(String, Vec<StageLog>)> {
-    let status_path = ctx.repo_path(repo, &format!("build/status/{sn}"));
+    let status_path = ctx.repo_path(repo, &format!("build/status/{}", util::encode_segment(sn)));
     let start = Instant::now();
     let mut last_overall = String::new();
 

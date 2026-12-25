@@ -48,38 +48,57 @@ pub struct StatusArgs {
 #[serde(default)]
 pub struct WorkspaceListEnvelope {
     pub list: Vec<StatusWorkspace>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<i64>,
-    #[serde(rename = "hasMore")]
+    #[serde(rename = "hasMore", skip_serializing_if = "Option::is_none")]
     pub has_more: Option<bool>,
-    #[serde(rename = "pageInfo")]
+    #[serde(rename = "pageInfo", skip_serializing_if = "Option::is_none")]
     pub page_info: Option<WorkspacePageInfo>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkspacePageInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub page_size: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StatusWorkspace {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repo_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ssh: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub create_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub file_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub file_list: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_stash_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_id: Option<String>,
 }
 
@@ -97,9 +116,13 @@ impl StatusWorkspace {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IssueRepoInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
 }
 
@@ -119,21 +142,35 @@ impl IssueRepoInfo {
 pub struct UserIssue {
     pub number: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<IssueRepoInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<User>,
     pub assignees: Vec<User>,
     pub labels: Vec<Label>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub comment_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_acted_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub invisible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ban: Option<bool>,
 }
 

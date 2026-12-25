@@ -155,7 +155,8 @@ async fn collect_stage_logs(
     wanted_stage: Option<&str>,
     allow_fallback: bool,
 ) -> Result<(RunSummary, Vec<StageLog>)> {
-    let status_path = ctx.repo_path(repo_ref, &format!("build/status/{sn}"));
+    let enc_sn = util::encode_segment(sn);
+    let status_path = ctx.repo_path(repo_ref, &format!("build/status/{enc_sn}"));
     let status: BuildStatus = ctx.client.get(&status_path, &[]).await?;
     let summary = run::summarize(sn, &status);
     let stages = run::collect_run_logs(

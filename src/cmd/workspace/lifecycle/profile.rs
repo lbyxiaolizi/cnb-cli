@@ -73,7 +73,7 @@ pub struct ProfileSaveArgs {
     pub cpus: Option<u32>,
 
     /// Request a GPU development node (`cnb:arch:amd64:gpu`)
-    #[arg(long)]
+    #[arg(long, conflicts_with = "gpu_l40")]
     pub gpu: bool,
 
     /// Request an L40 GPU development node (`cnb:arch:amd64:gpu:L40`)
@@ -263,7 +263,7 @@ fn profile_save(args: &ProfileSaveArgs, ctx: &Context) -> Result<()> {
         env,
     };
 
-    let mut cfg = Config::load().unwrap_or_else(|_| ctx.cfg.clone());
+    let mut cfg = Config::load_raw().unwrap_or_else(|_| ctx.cfg.clone());
     cfg.profiles.insert(name.to_string(), profile.clone());
     cfg.save()?;
 
@@ -347,15 +347,31 @@ fn profile_show(args: &ProfileShowArgs, ctx: &Context) -> Result<()> {
                     output::text_cell("ide"),
                     output::text_cell(util::dash(profile.ide.as_deref())),
                 ]);
+                t.add_row(vec![
+                    output::text_cell("env"),
+                    output::text_cell(format_profile_env(&profile.env)),
+                ]);
             });
         },
     )
 }
 
+fn format_profile_env(env_map: &std::collections::BTreeMap<String, String>) -> String {
+    if env_map.is_empty() {
+        "-".into()
+    } else {
+        env_map
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 fn profile_delete(args: &ProfileDeleteArgs, ctx: &Context) -> Result<()> {
     let _ = args.yes;
     let name = args.name.trim();
-    let mut cfg = Config::load().unwrap_or_else(|_| ctx.cfg.clone());
+    let mut cfg = Config::load_raw().unwrap_or_else(|_| ctx.cfg.clone());
     let existed = cfg.profiles.remove(name).is_some();
     if !existed && !args.force {
         return Err(Error::Usage {
@@ -415,4 +431,31 @@ fn describe_profile_image(p: &WorkspaceProfile) -> String {
         return img.to_string();
     }
     "auto-inherit".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Debug, Parser)]
+    struct TestProfileCli {
+        #[command(flatten)]
+        args: ProfileArgs,
+    }
+
+    #[test]
+    fn profile_save_rejects_conflicting_gpu_flags_and_formats_env() {
+        assert!(
+            TestProfileCli::try_parse_from(["profile", "save", "dual", "--gpu", "--gpu-l40"])
+                .is_err()
+        );
+        assert_eq!(format_profile_env(&BTreeMap::new()), "-");
+        let env_map =
+            BTreeMap::from([("A".to_string(), "1".to_string()), ("B".into(), "2".into())]);
+        assert_eq!(format_profile_env(&env_map), "A=1, B=2");
+    }
 }

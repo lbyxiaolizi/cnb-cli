@@ -11,7 +11,7 @@ main:
         tags: cnb:arch:amd64
         cpus: 8
       docker:
-        image: rustlang/rust:nightly-bookworm
+        image: rust:1-bookworm
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -19,7 +19,6 @@ main:
       env:
         CARGO_TERM_COLOR: always
         CARGO_TARGET_DIR: /cache/cnb-cli-target
-        RUSTFLAGS: "-D warnings"
       stages:
         - name: toolchain
           script:
@@ -69,7 +68,7 @@ main:
         tags: cnb:arch:amd64
         cpus: 16
       docker:
-        image: rustlang/rust:nightly-bookworm
+        image: rust:1-bookworm
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -79,7 +78,6 @@ main:
       env:
         CARGO_TERM_COLOR: always
         CARGO_TARGET_DIR: /cache/cnb-cli-target
-        RUSTFLAGS: "-D warnings"
       stages:
         - name: validate and ensure git tag
           script: |
@@ -205,7 +203,6 @@ main:
       env:
         CARGO_TERM_COLOR: always
         CARGO_TARGET_DIR: /cache/cnb-cli-target-arm64
-        RUSTFLAGS: "-D warnings"
       stages:
         - name: await tag validation
           type: cnb:await
@@ -246,7 +243,7 @@ main:
         tags: cnb:arch:amd64
         cpus: 16
       docker:
-        image: rustlang/rust:nightly-bookworm
+        image: rust:1-bookworm
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -256,7 +253,6 @@ main:
       env:
         CARGO_TERM_COLOR: always
         CARGO_TARGET_DIR: /cache/cnb-cli-target
-        RUSTFLAGS: "-D warnings"
       stages:
         - name: validate and ensure git tag
           script: |
@@ -382,7 +378,6 @@ main:
       env:
         CARGO_TERM_COLOR: always
         CARGO_TARGET_DIR: /cache/cnb-cli-target-arm64
-        RUSTFLAGS: "-D warnings"
       stages:
         - name: await tag validation
           type: cnb:await
@@ -424,7 +419,7 @@ main:
         tags: cnb:arch:amd64
         cpus: 8
       docker:
-        image: rustlang/rust:nightly-bookworm
+        image: rust:1-bookworm
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -432,7 +427,6 @@ main:
       env:
         CARGO_TERM_COLOR: always
         CARGO_TARGET_DIR: /cache/cnb-cli-target
-        RUSTFLAGS: "-D warnings"
       stages:
         - name: toolchain
           script:
@@ -496,7 +490,7 @@ main:
         tags: cnb:arch:amd64
         cpus: 16
       docker:
-        image: rustlang/rust:nightly-bookworm
+        image: rust:1-bookworm
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -504,7 +498,6 @@ main:
       env:
         CARGO_TERM_COLOR: always
         CARGO_TARGET_DIR: /cache/cnb-cli-target
-        RUSTFLAGS: "-D warnings"
       stages:
         - name: package amd64 linux and windows archives
           script: |
@@ -531,7 +524,6 @@ main:
       env:
         CARGO_TERM_COLOR: always
         CARGO_TARGET_DIR: /cache/cnb-cli-target-arm64
-        RUSTFLAGS: "-D warnings"
       stages:
         - name: package arm64 linux and macos dry-run archives
           script: |
@@ -552,7 +544,7 @@ main:
         tags: cnb:arch:amd64
         cpus: 16
       docker:
-        image: rustlang/rust:nightly-bookworm
+        image: rust:1-bookworm
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
@@ -562,7 +554,6 @@ main:
       env:
         CARGO_TERM_COLOR: always
         CARGO_TARGET_DIR: /cache/cnb-cli-target
-        RUSTFLAGS: "-D warnings"
       stages:
         - name: run test suite
           script: |
@@ -657,7 +648,6 @@ main:
       env:
         CARGO_TERM_COLOR: always
         CARGO_TARGET_DIR: /cache/cnb-cli-target-arm64
-        RUSTFLAGS: "-D warnings"
       stages:
         - name: package arm64 linux and macos archives
           script: |

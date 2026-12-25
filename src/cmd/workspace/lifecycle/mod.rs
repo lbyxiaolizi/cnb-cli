@@ -201,7 +201,8 @@ pub async fn resolve_workspace_target(
             }
         };
 
-        let detail_path = ctx.repo_path(&repo_ref, &format!("workspace/detail/{sn}"));
+        let enc_sn = util::encode_segment(sn);
+        let detail_path = ctx.repo_path(&repo_ref, &format!("workspace/detail/{enc_sn}"));
         if let Some(detail) = ctx
             .client
             .get::<WorkspaceDetailResult>(&detail_path, &[])
@@ -399,8 +400,9 @@ pub async fn wait_for_workspace_ready(
     timeout_secs: u64,
     require_ssh: bool,
 ) -> Result<WorkspaceDetailResult> {
-    let detail_path = ctx.repo_path(repo_ref, &format!("workspace/detail/{sn}"));
-    let status_path = ctx.repo_path(repo_ref, &format!("build/status/{sn}"));
+    let enc_sn = util::encode_segment(sn);
+    let detail_path = ctx.repo_path(repo_ref, &format!("workspace/detail/{enc_sn}"));
+    let status_path = ctx.repo_path(repo_ref, &format!("build/status/{enc_sn}"));
 
     let fast_can_probe = match ctx.client.get::<BuildStatus>(&status_path, &[]).await {
         Ok(status) => matches!(
@@ -424,6 +426,7 @@ pub async fn wait_for_workspace_ready(
     let spinner = make_spinner(&format!("Waiting for workspace {sn} to start..."));
     let start = Instant::now();
     let budget = timeout_secs.max(5);
+    let mut first_webide_ready_at: Option<Instant> = None;
 
     loop {
         let mut can_probe_detail = true;
@@ -455,21 +458,20 @@ pub async fn wait_for_workspace_ready(
             }
         }
 
-        if can_probe_detail {
-            let ready_detail = ctx
+        if can_probe_detail
+            && let Ok(detail) = ctx
                 .client
                 .get::<WorkspaceDetailResult>(&detail_path, &[])
                 .await
-                .ok()
-                .filter(|d| {
-                    d.is_ready()
-                        && (!require_ssh || d.has_ssh() || d.webide.is_some())
-                        && (!require_ssh || d.has_ssh() || start.elapsed().as_secs() >= 6)
-                });
-            if let Some(detail) = ready_detail {
-                spinner.finish_and_clear();
-                return Ok(detail);
-            }
+            && should_accept_workspace_detail(
+                &detail,
+                require_ssh,
+                &mut first_webide_ready_at,
+                Instant::now(),
+            )
+        {
+            spinner.finish_and_clear();
+            return Ok(detail);
         }
 
         if start.elapsed().as_secs() >= budget {
@@ -485,6 +487,25 @@ pub async fn wait_for_workspace_ready(
     }
 }
 
+fn should_accept_workspace_detail(
+    detail: &WorkspaceDetailResult,
+    require_ssh: bool,
+    first_webide_ready_at: &mut Option<Instant>,
+    now: Instant,
+) -> bool {
+    if !detail.is_ready() {
+        return false;
+    }
+    if !require_ssh || detail.has_ssh() {
+        return true;
+    }
+    if workspace::non_empty(detail.webide.as_deref()).is_some() {
+        let first = *first_webide_ready_at.get_or_insert(now);
+        return now.saturating_duration_since(first).as_secs() >= 6;
+    }
+    false
+}
+
 /// Wait for a standard build pipeline (such as `cnb ws image build --wait`) to finish.
 pub(crate) async fn wait_for_build_terminal(
     ctx: &Context,
@@ -492,7 +513,8 @@ pub(crate) async fn wait_for_build_terminal(
     sn: &str,
     timeout_secs: u64,
 ) -> Result<String> {
-    let status_path = ctx.repo_path(repo_ref, &format!("build/status/{sn}"));
+    let enc_sn = util::encode_segment(sn);
+    let status_path = ctx.repo_path(repo_ref, &format!("build/status/{enc_sn}"));
     let spinner = make_spinner(&format!("Watching build {sn}..."));
     let start = Instant::now();
     let budget = timeout_secs.max(5);
@@ -847,5 +869,43 @@ mod tests {
         fs::write(git_dir.join("HEAD"), "ref: refs/heads/feat/gpu-reuse\n").unwrap();
         assert_eq!(detect_local_branch(&tmp).as_deref(), Some("feat/gpu-reuse"));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ssh_grace_window_starts_from_first_webide_readiness_not_launch_time() {
+        let t0 = Instant::now();
+        let mut first_webide = None;
+        let web_only = WorkspaceDetailResult {
+            webide: Some("https://ws.cnb.space/?folder=/workspace".into()),
+            ..WorkspaceDetailResult::default()
+        };
+        // Even if t0 is 30s after launch, first poll with webide starts the 6s grace timer
+        assert!(!should_accept_workspace_detail(
+            &web_only,
+            true,
+            &mut first_webide,
+            t0
+        ));
+        assert!(!should_accept_workspace_detail(
+            &web_only,
+            true,
+            &mut first_webide,
+            t0 + Duration::from_secs(4)
+        ));
+        assert!(should_accept_workspace_detail(
+            &web_only,
+            true,
+            &mut first_webide,
+            t0 + Duration::from_secs(6)
+        ));
+
+        let with_ssh = WorkspaceDetailResult {
+            ssh: Some("ssh -p 2201 cnb@cnb.space".into()),
+            ..web_only
+        };
+        let mut fresh = None;
+        assert!(should_accept_workspace_detail(
+            &with_ssh, true, &mut fresh, t0
+        ));
     }
 }

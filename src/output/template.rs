@@ -342,9 +342,9 @@ fn autocolor_state(text: &str, enabled: bool) -> String {
         return text.to_string();
     }
     match text {
-        "open" | "success" | "merged" => text.green().to_string(),
-        "closed" => text.magenta().to_string(),
-        "draft" | "pending" | "running" | "waiting" => text.yellow().to_string(),
+        "open" | "success" | "merged" | "running" | "ready" => text.green().to_string(),
+        "closed" | "stopped" => text.magenta().to_string(),
+        "draft" | "pending" | "starting" | "preparing" | "waiting" => text.yellow().to_string(),
         "error" | "failure" | "failed" => text.red().to_string(),
         "canceled" | "cancel" | "skipped" => text.dimmed().to_string(),
         _ => text.to_string(),
@@ -383,7 +383,7 @@ fn resolve_path(expr: &str, root: &Value, scope: &Scope, color: bool) -> Result<
         let plucked = match arr {
             Value::Array(items) => items
                 .into_iter()
-                .filter_map(|item| json::dig(&item, &key))
+                .map(|item| json::dig(&item, &key).unwrap_or(Value::Null))
                 .collect(),
             _ => Vec::new(),
         };
@@ -526,6 +526,16 @@ mod tests {
             resolve_path("pluck \"name\" .labels", &data, &Scope::root(&data), false).unwrap();
         assert_eq!(plucked, json!(["bug", "cli"]));
         let _ = out;
+
+        let sparse = json!([{"id": 1}, {"id": 2, "priority": "P0"}, {"id": 3}]);
+        let sparse_plucked = resolve_path(
+            "pluck \"priority\" .",
+            &sparse,
+            &Scope::root(&sparse),
+            false,
+        )
+        .unwrap();
+        assert_eq!(sparse_plucked, json!([null, "P0", null]));
 
         let rows = json!([{"n": "1", "t": "hi"}]);
         let rendered = Template::new("{{range .}}{{tablerow .n .t}}{{end}}")

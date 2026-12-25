@@ -31,6 +31,7 @@ use crate::cli::OutputArgs;
 use crate::cmd::util;
 use crate::context::Context;
 use crate::error::{Error, Result};
+use crate::repo::RepoRef;
 
 /// Env var CNB pipelines set to the current build serial number.
 pub const BUILD_SN_ENV: &str = "CNB_BUILD_ID";
@@ -201,10 +202,13 @@ pub fn is_valid_sn(value: &str) -> bool {
         && parts.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
+const BUILD_URL_MARKERS: [&str; 3] = ["/-/build/logs/", "/-/build/", "/build/logs/"];
+
 /// Extract a build serial number from a CNB build log URL
 pub fn extract_sn_from_url(url: &str) -> Option<String> {
-    for marker in ["/-/build/logs/", "/-/build/"] {
-        let Some((_, tail)) = url.split_once(marker) else {
+    let trimmed = url.trim();
+    for marker in BUILD_URL_MARKERS {
+        let Some((_, tail)) = trimmed.split_once(marker) else {
             continue;
         };
         let seg = tail
@@ -217,6 +221,76 @@ pub fn extract_sn_from_url(url: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Extract an optional repository slug and build SN from a `target_url` when it belongs to `default_host`.
+///
+/// Returns `None` when the URL points to a different host or contains no valid CNB build SN.
+pub fn extract_repo_and_sn_from_url(
+    url: &str,
+    default_host: &str,
+) -> Option<(Option<RepoRef>, String)> {
+    let trimmed = url.trim();
+    for marker in BUILD_URL_MARKERS {
+        let Some((prefix, tail)) = trimmed.split_once(marker) else {
+            continue;
+        };
+        let seg = tail
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        if !is_valid_sn(seg) {
+            continue;
+        }
+        let repo_path = if let Some(after_scheme) = prefix
+            .strip_prefix("https://")
+            .or_else(|| prefix.strip_prefix("http://"))
+        {
+            match after_scheme.split_once('/') {
+                Some((raw_host, path)) => {
+                    if !build_url_hosts_match(raw_host, default_host) {
+                        return None;
+                    }
+                    path
+                }
+                None => {
+                    if !build_url_hosts_match(after_scheme, default_host) {
+                        return None;
+                    }
+                    ""
+                }
+            }
+        } else {
+            prefix
+        };
+        let clean = repo_path.trim_matches('/');
+        let repo = if clean.is_empty() {
+            None
+        } else {
+            let (owner, name) = clean.rsplit_once('/')?;
+            if owner.is_empty() || name.is_empty() {
+                return None;
+            }
+            Some(RepoRef::new(owner, name))
+        };
+        return Some((repo, seg.to_string()));
+    }
+    None
+}
+
+fn build_url_hosts_match(url_host: &str, default_host: &str) -> bool {
+    normalize_build_host(url_host).eq_ignore_ascii_case(&normalize_build_host(default_host))
+}
+
+fn normalize_build_host(raw: &str) -> String {
+    let h = crate::config::normalize_host(raw);
+    let h = h.strip_prefix("api.").unwrap_or(&h);
+    let h = h
+        .strip_suffix(":443")
+        .or_else(|| h.strip_suffix(":80"))
+        .unwrap_or(h);
+    h.to_string()
 }
 
 /// Flatten `pipelinesStatus` (object keyed by pipeline name, or array) into an ordered vector.
@@ -305,7 +379,7 @@ pub(super) fn emit_value<T: Serialize>(
 
 pub(super) fn resolve_sn(flag: Option<&str>) -> Result<String> {
     if let Some(raw) = opt(flag) {
-        if raw.contains("/-/build/") {
+        if raw.contains("/-/build/") || raw.contains("/build/logs/") {
             return extract_sn_from_url(&raw).ok_or_else(|| Error::Usage {
                 message: format!("could not extract a valid build SN from \"{raw}\""),
             });
@@ -461,6 +535,10 @@ mod tests {
             .unwrap(),
             "cnb-1qa-abc"
         );
+        assert_eq!(
+            resolve_sn(Some("https://cnb.cool/acme/rocket/build/logs/cnb-1qa-abc")).unwrap(),
+            "cnb-1qa-abc"
+        );
         assert!(matches!(
             resolve_sn(Some("cnb/pull_request/lint")),
             Err(Error::Usage { .. })
@@ -482,7 +560,35 @@ mod tests {
             Some("cnb-1qa-def".into())
         );
         assert_eq!(
+            extract_sn_from_url("https://cnb.cool/a/b/build/logs/cnb-1qa-ghi"),
+            Some("cnb-1qa-ghi".into())
+        );
+        assert_eq!(
             extract_sn_from_url("https://cnb.cool/a/b/-/build/logs/not-an-sn"),
+            None
+        );
+        assert_eq!(
+            extract_repo_and_sn_from_url(
+                "https://cnb.cool/fork/rocket/-/build/logs/cnb-1qa-abc?tab=1",
+                "cnb.cool"
+            ),
+            Some((Some(RepoRef::new("fork", "rocket")), "cnb-1qa-abc".into()))
+        );
+        assert_eq!(
+            extract_repo_and_sn_from_url(
+                "https://cnb.cool/org/team/rocket/build/logs/cnb-1qa-abc",
+                "cnb.cool:443"
+            ),
+            Some((
+                Some(RepoRef::new("org/team", "rocket")),
+                "cnb-1qa-abc".into()
+            ))
+        );
+        assert_eq!(
+            extract_repo_and_sn_from_url(
+                "https://foreign.example.com/acme/rocket/-/build/logs/cnb-1qa-abc",
+                "cnb.cool"
+            ),
             None
         );
         assert!(is_failed_status(Some("error")));

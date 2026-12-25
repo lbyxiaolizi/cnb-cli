@@ -119,8 +119,11 @@ pub struct AiChatCompletionsReq {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiChatChoice {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<AiMessage>,
 }
 
@@ -128,9 +131,13 @@ pub struct AiChatChoice {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiChatCompletionsResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub object: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub choices: Vec<AiChatChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -155,8 +162,11 @@ impl AiChatCompletionsResult {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KnowledgeChunk {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub chunk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
 }
 
@@ -200,13 +210,21 @@ pub struct AiChatOutput {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct BuildAiUsageMetric {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub request_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cached_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cache_write_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub completion_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub total_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub milli_credit: Option<i64>,
 }
 
@@ -239,6 +257,7 @@ impl BuildAiUsageMetric {
 #[serde(default)]
 pub struct BuildAiUsageSection {
     pub models: BTreeMap<String, BuildAiUsageMetric>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<BuildAiUsageMetric>,
 }
 
@@ -246,9 +265,13 @@ pub struct BuildAiUsageSection {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BuildAiAuditResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<BuildAiUsageSection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub request_log_page_size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub request_log_pages: Option<i64>,
 }
 
@@ -258,6 +281,7 @@ pub struct PipelineAiAudit {
     pub pipeline_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<i64>,
     pub content: BuildAiUsageSection,
 }
@@ -337,15 +361,18 @@ async fn audit(args: &AiAuditArgs, ctx: &Context) -> Result<()> {
     let targets = resolve_pipeline_targets(ctx, &repo, &sn, args.pipeline.as_deref()).await?;
     let mut per_pipeline = Vec::with_capacity(targets.len());
 
+    let enc_sn = util::encode_segment(&sn);
     for (pid, pname) in &targets {
-        let path = ctx.repo_path(&repo, &format!("build/logs/ai-audit/{sn}/{pid}"));
+        let enc_pid = util::encode_segment(pid);
+        let path = ctx.repo_path(&repo, &format!("build/logs/ai-audit/{enc_sn}/{enc_pid}"));
         let res: BuildAiAuditResult = match ctx.client.get(&path, &[]).await {
             Ok(r) => r,
             Err(Error::Api { status: 404, .. }) if args.pipeline.is_some() => {
                 // Retry after resolving a display name to its pipeline ID via build/status
                 if let Some(mapped_id) = lookup_pipeline_id_by_name(ctx, &repo, &sn, pid).await? {
+                    let enc_mapped = util::encode_segment(&mapped_id);
                     let retry_path =
-                        ctx.repo_path(&repo, &format!("build/logs/ai-audit/{sn}/{mapped_id}"));
+                        ctx.repo_path(&repo, &format!("build/logs/ai-audit/{enc_sn}/{enc_mapped}"));
                     ctx.client.get(&retry_path, &[]).await?
                 } else {
                     return Err(Error::Api {
@@ -432,7 +459,7 @@ async fn fetch_build_pipelines(
     repo: &RepoRef,
     sn: &str,
 ) -> Result<Vec<PipelineStatus>> {
-    let status_path = ctx.repo_path(repo, &format!("build/status/{sn}"));
+    let status_path = ctx.repo_path(repo, &format!("build/status/{}", util::encode_segment(sn)));
     let status: BuildStatus = ctx.client.get(&status_path, &[]).await?;
     Ok(run::parse_pipelines(status.pipelines_status.as_ref()))
 }

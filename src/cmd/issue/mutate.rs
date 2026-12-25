@@ -177,7 +177,10 @@ pub(super) async fn edit(args: &EditArgs, ctx: &Context) -> Result<()> {
         changed.push(format!("added labels: {}", args.add_label.join(", ")));
     }
     for label in &args.remove_label {
-        let label_path = ctx.repo_path(&repo, &format!("issues/{number}/labels/{label}"));
+        let label_path = ctx.repo_path(
+            &repo,
+            &format!("issues/{number}/labels/{}", util::encode_segment(label)),
+        );
         ctx.client.delete_empty(&label_path).await?;
         changed.push(format!("removed label: {label}"));
     }
@@ -301,7 +304,10 @@ pub(super) async fn labels(args: &LabelsArgs, ctx: &Context) -> Result<()> {
         changed.push(format!("added labels: {}", args.add.join(", ")));
     }
     for label in &args.remove {
-        let label_path = ctx.repo_path(&repo, &format!("issues/{number}/labels/{label}"));
+        let label_path = ctx.repo_path(
+            &repo,
+            &format!("issues/{number}/labels/{}", util::encode_segment(label)),
+        );
         ctx.client.delete_empty(&label_path).await?;
         changed.push(format!("removed label: {label}"));
     }

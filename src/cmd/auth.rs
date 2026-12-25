@@ -95,6 +95,14 @@ pub struct StatusArgs {
     /// Output JSON with the specified fields
     #[arg(long, value_name = "FIELDS", value_delimiter = ',', num_args = 0..=1)]
     pub json: Option<Vec<String>>,
+
+    /// Filter JSON output using a jq expression
+    #[arg(short = 'q', long, value_name = "EXPR")]
+    pub jq: Option<String>,
+
+    /// Format JSON output using a Go template
+    #[arg(long, value_name = "TEMPLATE")]
+    pub template: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -177,13 +185,15 @@ pub async fn run(args: &AuthArgs, cfg: &Config, out: &Output, debug: bool) -> Re
         show_token: false,
         offline: false,
         json: None,
+        jq: None,
+        template: None,
     });
     match args.command.as_ref().unwrap_or(&default) {
         AuthCommand::Login(a) => login(a, cfg, out, debug).await,
         AuthCommand::Logout(a) => logout(a, cfg, out, debug).await,
         AuthCommand::Status(a) => status(a, cfg, out, debug).await,
         AuthCommand::Refresh(a) => refresh(a, cfg, out, debug).await,
-        AuthCommand::Token(a) => token(a, cfg, out, debug).await,
+        AuthCommand::Token(a) => token(a, cfg, debug).await,
     }
 }
 
@@ -321,11 +331,19 @@ async fn status(args: &StatusArgs, cfg: &Config, out: &Output, debug: bool) -> R
     let auth = Auth::new(cfg.clone(), debug);
 
     let Ok(resolved) = auth.resolve_fresh().await.or_else(|_| auth.resolve()) else {
-        out.line(format!("You are not logged in to {}", cfg.host));
-        out.line(format!(
-            "Run `cnb auth login --hostname {}` to authenticate.",
-            cfg.host
-        ));
+        if out.is_json() || args.template.is_some() {
+            out.note(format!("You are not logged in to {}", cfg.host));
+            out.note(format!(
+                "Run `cnb auth login --hostname {}` to authenticate.",
+                cfg.host
+            ));
+        } else {
+            out.line(format!("You are not logged in to {}", cfg.host));
+            out.line(format!(
+                "Run `cnb auth login --hostname {}` to authenticate.",
+                cfg.host
+            ));
+        }
         return Err(Error::Auth {
             message: format!("not logged in to {}", cfg.host),
         });
@@ -389,8 +407,17 @@ async fn status(args: &StatusArgs, cfg: &Config, out: &Output, debug: bool) -> R
         verified_online,
     };
 
-    let fields = args.json.as_deref().unwrap_or_default();
-    util::emit(out, &view, fields, None, || {
+    let fields: Vec<String> = args
+        .json
+        .as_ref()
+        .map(|v| {
+            v.iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    util::emit(out, &view, &fields, args.template.as_deref(), || {
         out.line(&cfg.host);
         out.line(format!("  Logged in as: {login_name}"));
         out.line(format!("  API endpoint: {}", cfg.api_endpoint()));
@@ -476,12 +503,12 @@ async fn refresh(args: &RefreshArgs, cfg: &Config, out: &Output, debug: bool) ->
     Ok(())
 }
 
-async fn token(args: &TokenArgs, cfg: &Config, out: &Output, debug: bool) -> Result<()> {
+async fn token(args: &TokenArgs, cfg: &Config, debug: bool) -> Result<()> {
     let cfg = host_for(cfg, args.hostname.as_deref());
     let auth = Auth::new(cfg.clone(), debug);
     match auth.resolve_fresh().await {
         Ok(resolved) => {
-            out.line(resolved.token);
+            println!("{}", resolved.token);
             Ok(())
         }
         Err(_) if args.secure_storage => Ok(()),
@@ -541,5 +568,35 @@ mod tests {
             login: Some("alice".into()),
         };
         assert_eq!(who(Some(&cred)), "alice");
+    }
+
+    #[test]
+    fn status_args_support_jq_template_and_show_token_without_collision() {
+        use clap::Parser;
+
+        #[derive(Debug, Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            args: AuthArgs,
+        }
+
+        let parsed = Wrapper::try_parse_from([
+            "auth",
+            "status",
+            "-t",
+            "-q",
+            ".login",
+            "--template",
+            "{{.login}}",
+        ])
+        .unwrap();
+        match parsed.args.command {
+            Some(AuthCommand::Status(s)) => {
+                assert!(s.show_token);
+                assert_eq!(s.jq.as_deref(), Some(".login"));
+                assert_eq!(s.template.as_deref(), Some("{{.login}}"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

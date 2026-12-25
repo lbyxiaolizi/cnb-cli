@@ -68,10 +68,16 @@ impl Context {
         repo::resolve(flag, &self.cfg.host, &self.cwd)
     }
 
-    /// Resolve a repository, falling back to `CNB_REPO_SLUG` in pipelines.
+    /// Resolve a repository, falling back to `CNB_REPO_SLUG` in pipelines
+    /// when no explicit `--repo` flag was passed.
     pub async fn repo_with_env(&self, flag: Option<&str>) -> Result<RepoRef> {
+        let has_explicit = flag
+            .or(self.repo_override.as_deref())
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
         match self.repo(flag).await {
             Ok(r) => Ok(r),
+            Err(err) if has_explicit => Err(err),
             Err(err) => {
                 if let Ok(slug) = env::var(REPO_SLUG_ENV)
                     && !slug.trim().is_empty()

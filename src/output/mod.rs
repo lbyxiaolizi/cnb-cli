@@ -24,10 +24,12 @@ pub use self::template::Template;
 use crate::config::Config;
 use crate::error::Result;
 
-/// Output mode selected by global flags.
+/// Output mode selected by CLI flags, `CNB_FORMAT`, or `config.yml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
+    Auto,
     Table,
+    Tsv,
     Json,
 }
 
@@ -98,18 +100,27 @@ impl Output {
         Ok(())
     }
 
-    /// Render a table when in table mode; no-op in JSON mode.
+    /// Render a table or TSV output; no-op in JSON mode.
     pub fn table<F: FnOnce(&mut Table)>(&self, build: F) {
-        if self.is_json() {
-            return;
-        }
+        let render_pretty = match self.format {
+            Format::Json => return,
+            Format::Table => true,
+            Format::Tsv => false,
+            Format::Auto => self.tty,
+        };
         let mut tbl = Table::new();
-        if self.tty {
-            tbl.load_style(UTF8_FULL)
-                .set_content_arrangement(ContentArrangement::Dynamic);
+        if render_pretty {
+            tbl.load_style(UTF8_FULL);
+            if self.tty {
+                tbl.set_content_arrangement(ContentArrangement::Dynamic);
+            }
         }
         build(&mut tbl);
-        table::print_table(&tbl, self.tty);
+        if render_pretty {
+            table::print_pretty(&tbl);
+        } else {
+            table::print_tsv(&tbl);
+        }
     }
 
     /// Print a plain line in table mode only.

@@ -26,25 +26,45 @@ const MAX_TOP_NPC: i64 = 20;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchRepo {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub topics: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub star_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub open_issue_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub open_pull_request_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub visibility_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub flags: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_update_username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub freeze: Option<bool>,
 }
 
@@ -62,32 +82,54 @@ impl SearchRepo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NpcHit {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slogan: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub built_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request_created_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request_merged_count: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RankEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub star_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub increase_star: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub increase_fork: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub weight_score: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
 
@@ -106,22 +148,28 @@ impl RankEntry {
 #[serde(default)]
 pub struct RankResult {
     pub rank_list: Vec<RankEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LanguageList {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
     pub language: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rank_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KnowledgeHit {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub chunk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
 }
 

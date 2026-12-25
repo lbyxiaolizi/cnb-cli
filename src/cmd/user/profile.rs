@@ -12,11 +12,15 @@ use crate::output;
 #[serde(default)]
 pub struct UserEmails {
     /// Commit email, always one of `emails`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     /// Notification email.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_email: Option<String>,
     /// Platform-generated email.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub system_email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub system_email_contact: Option<bool>,
     pub emails: Vec<String>,
 }
@@ -125,13 +129,14 @@ pub async fn emails(args: &EmailsArgs, ctx: &Context) -> Result<()> {
         &args.out.fields(),
         args.out.template.as_deref(),
         || {
-            if emails.emails.is_empty() && emails.email.is_none() {
-                ctx.out.line("No email addresses found.");
+            let entries = emails.entries();
+            if entries.is_empty() {
+                ctx.out.note("No email addresses found.");
                 return;
             }
             ctx.out.table(|t| {
                 t.set_header(vec!["EMAIL", "ROLE"]);
-                for e in emails.entries() {
+                for e in entries {
                     t.add_row(vec![
                         output::text_cell(e.address),
                         output::text_cell(e.role),
@@ -332,5 +337,12 @@ mod tests {
 
         let empty: UserEmails = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(empty.entries().is_empty());
+
+        let system_only: UserEmails = serde_json::from_value(serde_json::json!({
+            "system_email": "sys@cnb.cool",
+        }))
+        .unwrap();
+        assert_eq!(system_only.entries().len(), 1);
+        assert_eq!(system_only.entries()[0].role, "system");
     }
 }

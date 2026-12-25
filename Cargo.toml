@@ -2,13 +2,23 @@
 name = "cnb-cli"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.91"
 authors = ["lbyxiaolizi"]
 description = "A gh-style command line interface for CNB (cnb.cool)"
 license = "MIT"
 repository = "https://cnb.cool/lbyxiaolizi/cnb-cli"
 keywords = ["cnb", "cli", "git", "openapi"]
 categories = ["command-line-utilities"]
-exclude = ["/docs", "/.github"]
+exclude = [
+    "/docs",
+    "/.github",
+    "/devenv.*",
+    "/.cnb*",
+    "/.ide",
+    "/docker",
+    "/Dockerfile",
+    "/scripts",
+]
 
 [[bin]]
 name = "cnb"

@@ -261,8 +261,9 @@ pub(super) async fn ready(args: &ReadyArgs, ctx: &Context) -> Result<()> {
     set_draft(ctx, &repo, &number, false).await?;
     let url = pr_url(ctx, &repo, &number);
     let fields = args.out.fields();
+    let template = args.out.template.as_deref();
     let value = serde_json::json!({ "number": number, "draft": false, "url": url });
-    util::emit(&ctx.out, &value, &fields, None, || {
+    util::emit(&ctx.out, &value, &fields, template, || {
         ctx.out
             .line(format!("merge request #{number} is ready for review"));
         ctx.out.line(url.clone());
@@ -480,7 +481,10 @@ async fn add_labels(ctx: &Context, repo: &RepoRef, number: &str, names: &[String
 }
 
 async fn remove_label(ctx: &Context, repo: &RepoRef, number: &str, name: &str) -> Result<()> {
-    let path = ctx.repo_path(repo, &format!("pulls/{number}/labels/{name}"));
+    let path = ctx.repo_path(
+        repo,
+        &format!("pulls/{number}/labels/{}", util::encode_segment(name)),
+    );
     ctx.client.delete::<Value>(&path).await?;
     Ok(())
 }

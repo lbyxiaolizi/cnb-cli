@@ -51,11 +51,11 @@ main:
 ## Compute Tags & Dynamic Specs (`runner`)
 - `cnb:arch:amd64` — x86_64 CPU runners (`cpus`: 1..64, memory = `cpus * 2 GiB`)
 - `cnb:arch:arm64:v8` — ARM64 runners (`cpus`: 1..16)
-- `cnb:arch:amd64:gpu` — GPU runner (default 16 vCPU / 96 GiB RAM / 24 GiB VRAM)
-- `cnb:arch:amd64:gpu:l40` — NVIDIA L40 GPU runner (16 vCPU / 96 GiB RAM / 48 GiB VRAM)
+- `cnb:arch:amd64:gpu` — GPU runner (default 16 vCPU / 48 GB VRAM)
+- `cnb:arch:amd64:gpu:L40` — NVIDIA L40 GPU runner (16 vCPU / 48 GB VRAM)
 
 ## Built-in Services (`services`)
-- `services: [vscode]` — turns a pipeline into an interactive Cloud-Native Dev Workspace (SSH + WebIDE + 15+ desktop IDEs)
+- `services: [vscode]` — turns a pipeline into an interactive Cloud-Native Dev Workspace (SSH + WebIDE + 16 desktop/web IDE targets)
 - `services: [docker]` — injects a Docker-in-Docker daemon for `docker build` / `buildx` / `compose`
 
 ## Common Events
@@ -210,9 +210,9 @@ Inspect per-model prompt/cached/completion/thinking tokens and credit cost for a
   `cnb pr list|view|create|merge|checkout|diff|checks [--log-failed] [--tail N]|review|comment` (`cnb co <num>`)
   `cnb issue list|view|create|edit|close|reopen|comment|comments` (`cnb label list|create|delete`)
 - Pipelines, Releases & Repos:
-  `cnb run list|view [--log|--log-failed] [--tail N]|watch|logs [--failed] [--tail N]|rerun|cancel`
+  `cnb run list|view [--log|--log-failed] [--tail N]|watch|logs [--failed] [--tail N]|rerun|cancel|delete`
   `cnb release list|view|create|upload|download`
-  `cnb repo view|list|clone|fork|create|contents`
+  `cnb repo view|list|clone|create|contents` (note: CNB has no fork OpenAPI endpoint; fork in the web UI)
 - AI, NPC, Search & Raw API:
   `cnb npc run|prs|commits|actions|search`
   `cnb ai chat|audit`

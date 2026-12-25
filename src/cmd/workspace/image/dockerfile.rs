@@ -84,6 +84,18 @@ fn yaml_seq_strings(items: &[String]) -> YamlValue {
     YamlValue::Array(items.iter().cloned().map(YamlValue::String).collect())
 }
 
+fn runner_targets_arm64(runner: &Mapping) -> bool {
+    let tag_is_arm64 = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        lower.contains("arm64") || lower.contains("aarch64")
+    };
+    match runner.get("tags") {
+        Some(YamlValue::String(s)) => tag_is_arm64(s),
+        Some(YamlValue::Array(seq)) => seq.iter().filter_map(YamlValue::as_str).any(tag_is_arm64),
+        _ => false,
+    }
+}
+
 /// Generate a self-contained `.cnb.yml` payload for `POST /{repo}/-/build/start` (`event: "api_trigger_cnb_ws"`).
 pub fn generate_workspace_cnb_yml(
     spec: &WorkspaceLaunchSpec,
@@ -119,6 +131,15 @@ pub fn generate_workspace_cnb_yml(
     }
     if let Some(tag) = layers::runner_tag_for(spec) {
         runner.insert("tags".into(), YamlValue::String(tag.to_string()));
+    }
+    if runner_targets_arm64(&runner) {
+        if let Some(explicit_cpus) = spec.cpus {
+            resolve::validate_cpus(explicit_cpus, Some("arm64"))?;
+        } else if let Some(inherited_cpus) = runner.get("cpus").and_then(YamlValue::as_u64)
+            && inherited_cpus > 16
+        {
+            runner.insert("cpus".into(), YamlValue::Number(16u64.into()));
+        }
     }
     if !runner.is_empty() {
         pipeline.insert("runner".into(), YamlValue::Object(runner));
@@ -559,7 +580,12 @@ pub(super) async fn image_build(args: &ImageBuildArgs, ctx: &Context) -> Result<
     let sn = util::dash_owned(started.sn.as_deref());
     let log_url = workspace::non_empty(started.build_log_url.as_deref())
         .map(ToOwned::to_owned)
-        .unwrap_or_else(|| ctx.repo_url(&repo, &format!("build/logs/{sn}")));
+        .unwrap_or_else(|| {
+            ctx.repo_url(
+                &repo,
+                &format!("-/build/logs/{}", util::encode_segment(&sn)),
+            )
+        });
 
     let final_status = if args.wait && sn != "-" {
         lifecycle::wait_for_build_terminal(ctx, &repo, &sn, args.timeout).await?
@@ -754,5 +780,79 @@ $:
             Some("pnpm-lock.yaml")
         );
         assert_eq!(stage["options"]["sync"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn enforces_arm64_cpu_bounds_across_inherited_and_overridden_runners() {
+        let cfg = Config::default();
+        let repo = RepoRef::new("acme", "arm-svc");
+
+        // Inherited arm64 runner + explicit `--cpus 32` (without `--arch`) must fail validation
+        let overrides_over_limit = CliLaunchOverrides {
+            cpus: Some(32),
+            ..CliLaunchOverrides::default()
+        };
+        let spec_over =
+            layers::resolve_launch_spec(&cfg, &overrides_over_limit, Some(&repo)).unwrap();
+        let detected_arm64 = DetectedRepoEnv {
+            cnb_yml: Some(
+                r#"
+main:
+  vscode:
+    - runner:
+        tags: cnb:arch:arm64:v8
+        cpus: 8
+      services:
+        - vscode
+"#
+                .into(),
+            ),
+            ..DetectedRepoEnv::default()
+        };
+        assert!(
+            generate_workspace_cnb_yml(
+                &spec_over,
+                &detected_arm64,
+                "cnb.cool",
+                &repo,
+                Some("main")
+            )
+            .is_err()
+        );
+
+        // Inherited amd64 `cpus: 32` + explicit `--arch arm64` (without `--cpus`) clamps to 16
+        let overrides_switch_arch = CliLaunchOverrides {
+            arch: Some("arm64".into()),
+            ..CliLaunchOverrides::default()
+        };
+        let spec_arch =
+            layers::resolve_launch_spec(&cfg, &overrides_switch_arch, Some(&repo)).unwrap();
+        let detected_amd64_heavy = DetectedRepoEnv {
+            cnb_yml: Some(
+                r#"
+main:
+  vscode:
+    - runner:
+        tags: cnb:arch:amd64
+        cpus: 32
+      services:
+        - vscode
+"#
+                .into(),
+            ),
+            ..DetectedRepoEnv::default()
+        };
+        let yaml = generate_workspace_cnb_yml(
+            &spec_arch,
+            &detected_amd64_heavy,
+            "cnb.cool",
+            &repo,
+            Some("main"),
+        )
+        .unwrap();
+        let parsed: YamlValue = serde_saphyr::from_str(&yaml).unwrap();
+        let pipe = &parsed["$"][WS_API_TRIGGER_EVENT][0];
+        assert_eq!(pipe["runner"]["tags"].as_str(), Some("cnb:arch:arm64:v8"));
+        assert_eq!(pipe["runner"]["cpus"].as_u64(), Some(16));
     }
 }

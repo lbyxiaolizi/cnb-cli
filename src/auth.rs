@@ -352,27 +352,51 @@ pub async fn login_device_flow(
 }
 
 /// Open `url` using the configured browser, `$BROWSER`, or the OS handler.
+///
+/// Custom `cfg.browser` / `$BROWSER` commands are only used for `http://` and
+/// `https://` URLs; custom desktop IDE URI schemes (`vscode://`, `cursor://`,
+/// etc.) always dispatch directly through the OS URI handler.
 pub fn open_in_browser(cfg: &Config, url: &str) -> Result<()> {
-    let program = cfg
-        .browser
-        .clone()
-        .filter(|b| !b.trim().is_empty())
-        .or_else(|| env::var("BROWSER").ok().filter(|b| !b.trim().is_empty()));
+    let is_web_url = url.starts_with("http://") || url.starts_with("https://");
+    let program = if is_web_url {
+        cfg.browser
+            .clone()
+            .filter(|b| !b.trim().is_empty())
+            .or_else(|| env::var("BROWSER").ok().filter(|b| !b.trim().is_empty()))
+    } else {
+        None
+    };
 
     match program {
-        Some(prog) => match Command::new(prog).arg(url).status() {
-            Ok(s) if s.success() => Ok(()),
-            Ok(s) => Err(Error::Usage {
-                message: format!("browser exited with {s}; open {url} manually"),
-            }),
-            Err(err) => Err(Error::Usage {
-                message: format!("could not open a browser ({err}); open {url} manually"),
-            }),
-        },
+        Some(raw_prog) => {
+            let parts = parse_browser_command(&raw_prog)?;
+            let (exe, extra_args) = parts.split_first().expect("non-empty browser command");
+            match Command::new(exe).args(extra_args).arg(url).status() {
+                Ok(s) if s.success() => Ok(()),
+                Ok(s) => Err(Error::Usage {
+                    message: format!("browser exited with {s}; open {url} manually"),
+                }),
+                Err(err) => Err(Error::Usage {
+                    message: format!("could not open a browser ({err}); open {url} manually"),
+                }),
+            }
+        }
         None => open::that(url).map_err(|err| Error::Usage {
             message: format!("could not open a browser ({err}); open {url} manually"),
         }),
     }
+}
+
+fn parse_browser_command(raw: &str) -> Result<Vec<String>> {
+    let parts = shlex::split(raw).ok_or_else(|| Error::Usage {
+        message: format!("invalid browser command \"{raw}\": unmatched quote"),
+    })?;
+    if parts.is_empty() {
+        return Err(Error::Usage {
+            message: "browser command is empty".into(),
+        });
+    }
+    Ok(parts)
 }
 
 async fn post_token_endpoint(
@@ -516,5 +540,15 @@ mod tests {
             ..dc
         };
         assert_eq!(dc2.interval_secs(), DEFAULT_INTERVAL_SECS);
+    }
+
+    #[test]
+    fn browser_command_splits_flags_and_rejects_unclosed_quotes() {
+        assert_eq!(
+            parse_browser_command("open -a 'Firefox Developer Edition'").unwrap(),
+            vec!["open", "-a", "Firefox Developer Edition"]
+        );
+        assert!(parse_browser_command("open -a 'unterminated").is_err());
+        assert!(parse_browser_command("   ").is_err());
     }
 }

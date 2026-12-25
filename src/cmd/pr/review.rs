@@ -96,17 +96,20 @@ pub(super) async fn review(args: &ReviewArgs, ctx: &Context) -> Result<()> {
     let number = args.target.number(ctx)?;
     let event = review_event(args);
 
-    let body = util::resolve_body(
+    let body = match util::resolve_body(
         args.body.clone(),
         args.body_file.clone(),
         &ctx.cfg,
         "",
         false,
-    )?;
+    )? {
+        Some(b) => b,
+        None => util::stdin_text()?.unwrap_or_default(),
+    };
 
     let payload = serde_json::json!({
         "event": event,
-        "body": body.unwrap_or_default(),
+        "body": body,
     });
 
     let path = ctx.repo_path(&repo, &format!("pulls/{number}/reviews"));

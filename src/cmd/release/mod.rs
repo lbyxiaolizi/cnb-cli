@@ -12,6 +12,7 @@ mod crud;
 
 pub use self::args::{ReleaseArgs, ReleaseCommand};
 use crate::api::model::Release;
+use crate::cmd::util;
 use crate::context::Context;
 use crate::error::Result;
 use crate::repo::RepoRef;
@@ -46,7 +47,10 @@ pub(super) async fn fetch_release(
 }
 
 pub(super) async fn fetch_by_tag(ctx: &Context, repo: &RepoRef, tag: &str) -> Result<Release> {
-    let path = ctx.repo_path(repo, &format!("releases/tags/{tag}"));
+    let path = ctx.repo_path(
+        repo,
+        &format!("releases/tags/{}", util::encode_segment(tag)),
+    );
     ctx.client.get(&path, &[]).await
 }
 
@@ -74,8 +78,11 @@ pub(super) fn state_label(release: &Release) -> &'static str {
 
 pub(super) fn release_web_url(ctx: &Context, repo: &RepoRef, release: &Release) -> String {
     match release.tag_name.as_deref().filter(|t| !t.is_empty()) {
-        Some(tag) => ctx.repo_url(repo, &format!("releases/tags/{tag}")),
-        None => ctx.repo_url(repo, "releases"),
+        Some(tag) => ctx.repo_url(
+            repo,
+            &format!("-/releases/tag/{}", util::encode_segment(tag)),
+        ),
+        None => ctx.repo_url(repo, "-/releases"),
     }
 }
 
@@ -169,5 +176,41 @@ mod tests {
         assert_eq!(format_size(Some(512)), "512 B");
         assert_eq!(format_size(Some(2048)), "2.0 KB");
         assert_eq!(format_size(Some(5 * 1024 * 1024)), "5.0 MB");
+    }
+
+    #[test]
+    fn release_web_url_uses_dash_releases_layout_and_encodes_tag() {
+        use std::path::PathBuf;
+
+        use crate::api::client::Client;
+        use crate::auth::Auth;
+        use crate::config::Config;
+        use crate::output::{Format, Output};
+
+        let ctx = Context {
+            cfg: Config {
+                host: "cnb.cool".into(),
+                ..Config::default()
+            },
+            out: Output::new(Format::Table, false, None),
+            client: Client::new("https://api.cnb.cool", None, false).unwrap(),
+            auth: Auth::new(Config::default(), false),
+            cwd: PathBuf::from("."),
+            debug: false,
+            repo_override: None,
+        };
+        let repo = RepoRef::new("acme", "rocket");
+        let tagged = Release {
+            tag_name: Some("v1.0.0+rc#1".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            release_web_url(&ctx, &repo, &tagged),
+            "https://cnb.cool/acme/rocket/-/releases/tag/v1.0.0%2Brc%231"
+        );
+        assert_eq!(
+            release_web_url(&ctx, &repo, &Release::default()),
+            "https://cnb.cool/acme/rocket/-/releases"
+        );
     }
 }

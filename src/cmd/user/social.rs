@@ -15,10 +15,15 @@ use crate::time;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserFollow {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_following: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub freeze: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub locked: Option<bool>,
 }
 
@@ -34,12 +39,19 @@ impl UserFollow {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ActivityDay {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub issues_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub code_review_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub private_score: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repo_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub group_count: Option<i64>,
     pub commits: Vec<ActivityRepo>,
     pub pull_requests: Vec<ActivityRepo>,
@@ -97,7 +109,9 @@ fn add_section<'a>(
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ActivityRepo {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exposed_repo_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<Value>,
 }
 
@@ -110,6 +124,7 @@ impl ActivityRepo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ActivityRepoCreate {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exposed_repo_path: Option<String>,
 }
 
@@ -122,6 +137,7 @@ impl ActivityRepoCreate {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ActivityGroup {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remark: Option<String>,
 }
 
@@ -134,10 +150,15 @@ impl ActivityGroup {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ActivityCalendarDate {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pr_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub issues_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub valid_cr_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
 }
 
@@ -190,9 +211,13 @@ pub async fn starred(args: &StarredArgs, ctx: &Context) -> Result<()> {
     )
 }
 
+fn follow_path(name: &str, kind: &str) -> String {
+    format!("/users/{}/{kind}", util::encode_segment(name))
+}
+
 pub async fn follow(args: &FollowArgs, ctx: &Context, kind: &str) -> Result<()> {
     let name = user::require_user(ctx, args.username.as_deref()).await?;
-    let path = format!("/users/{}/{kind}", util::encode_segment(&name));
+    let path = follow_path(&name, kind);
     let people: Vec<UserFollow> = user::fetch_list(ctx, &path, &[], &args.out).await?;
 
     util::emit(
@@ -202,7 +227,7 @@ pub async fn follow(args: &FollowArgs, ctx: &Context, kind: &str) -> Result<()> 
         args.out.template.as_deref(),
         || {
             if people.is_empty() {
-                ctx.out.line(format!("No {kind} found."));
+                ctx.out.note(format!("No {kind} found."));
                 return;
             }
             ctx.out.table(|t| {
@@ -233,7 +258,7 @@ pub async fn groups(args: &GroupsArgs, ctx: &Context) -> Result<()> {
         args.out.template.as_deref(),
         || {
             if orgs.is_empty() {
-                ctx.out.line("No organizations found.");
+                ctx.out.note("No organizations found.");
                 return;
             }
             ctx.out.table(|t| {
@@ -303,7 +328,7 @@ pub async fn calendar(args: &CalendarArgs, ctx: &Context) -> Result<()> {
         args.out.template.as_deref(),
         || {
             if days.is_empty() {
-                ctx.out.line(format!("No activity recorded for {year}."));
+                ctx.out.note(format!("No activity recorded for {year}."));
                 return;
             }
             let (total, active) = calendar_totals(&days);
@@ -332,7 +357,7 @@ pub async fn calendar(args: &CalendarArgs, ctx: &Context) -> Result<()> {
 
 fn repo_table(out: &Output, repos: &[Repository], empty: &str) {
     if repos.is_empty() {
-        out.line(empty);
+        out.note(empty);
         return;
     }
     out.table(|t: &mut Table| {
@@ -550,5 +575,20 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(bare.full_name(), "cli");
+    }
+
+    #[test]
+    fn follow_paths_use_the_right_kind() {
+        assert_eq!(follow_path("alice", "followers"), "/users/alice/followers");
+        assert_eq!(follow_path("alice", "following"), "/users/alice/following");
+    }
+
+    #[test]
+    fn usernames_are_percent_encoded() {
+        assert_eq!(
+            follow_path("alice/bob?x=1", "followers"),
+            "/users/alice%2Fbob%3Fx%3D1/followers"
+        );
+        assert_eq!(util::encode_segment("a b#c"), "a%20b%23c");
     }
 }

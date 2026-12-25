@@ -9,11 +9,17 @@ use crate::{output, time};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GpgKey {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expired_at: Option<String>,
     pub emails: Vec<GpgEmail>,
     pub subkeys: Vec<GpgSubkey>,
@@ -38,16 +44,22 @@ impl GpgKey {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GpgEmail {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub verified: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GpgSubkey {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expired_at: Option<String>,
 }
 
@@ -62,7 +74,7 @@ pub async fn keys(args: &KeysArgs, ctx: &Context) -> Result<()> {
         args.out.template.as_deref(),
         || {
             if keys.is_empty() {
-                ctx.out.line("No GPG keys found.");
+                ctx.out.note("No GPG keys found.");
                 return;
             }
             ctx.out.table(|t| {

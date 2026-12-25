@@ -2,12 +2,15 @@
 
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::Args;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 
 use super::login::LoginStore;
+use super::output::SessionSpillDir;
+use super::tools::SubprocessContext;
 use super::{framing, output, tools};
 use crate::config::{self, Config, DEFAULT_HOST};
 use crate::error::Result;
@@ -38,26 +41,43 @@ pub struct McpArgs {
 pub struct McpServer {
     cfg: Config,
     default_cwd: PathBuf,
+    repo_override: Option<String>,
     host_locked: bool,
+    explicit_host: bool,
     debug: bool,
     login: LoginStore,
+    spill_dir: Arc<SessionSpillDir>,
 }
 
 /// Start the stdio MCP server loop until EOF on stdin.
+#[allow(dead_code)]
 pub async fn run(args: &McpArgs, cfg: &Config, debug: bool) -> Result<()> {
+    run_with_context(args, cfg, None, false, debug).await
+}
+
+/// Start the stdio MCP server loop with explicit CLI `--repo` and `--host` provenance.
+#[allow(dead_code)]
+pub async fn run_with_context(
+    args: &McpArgs,
+    cfg: &Config,
+    repo_override: Option<&str>,
+    explicit_host: bool,
+    debug: bool,
+) -> Result<()> {
     let default_cwd = match &args.cwd {
         Some(dir) => dir.clone(),
         None => env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     };
-    let host_locked = env::var("CNB_HOST")
-        .ok()
-        .is_some_and(|v| !v.trim().is_empty())
-        || env::var("CNB_API_ENDPOINT")
+    let host_locked = explicit_host
+        || env::var("CNB_HOST")
             .ok()
             .is_some_and(|v| !v.trim().is_empty())
-        || cfg.host != DEFAULT_HOST;
+        || env::var("CNB_API_ENDPOINT")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
 
-    let server = McpServer::new(cfg.clone(), default_cwd, host_locked, debug);
+    let server = McpServer::new(cfg.clone(), default_cwd, host_locked, debug)
+        .with_context_overrides(super::clean_opt(repo_override), explicit_host);
     let stdin = BufReader::new(tokio::io::stdin());
     let stdout = tokio::io::stdout();
     server.serve(stdin, stdout).await
@@ -68,10 +88,23 @@ impl McpServer {
         Self {
             cfg,
             default_cwd,
+            repo_override: None,
             host_locked,
+            explicit_host: false,
             debug,
             login: LoginStore::default(),
+            spill_dir: Arc::new(SessionSpillDir::new()),
         }
+    }
+
+    pub fn with_context_overrides(
+        mut self,
+        repo_override: Option<String>,
+        explicit_host: bool,
+    ) -> Self {
+        self.repo_override = repo_override;
+        self.explicit_host = explicit_host;
+        self
     }
 
     #[cfg(test)]
@@ -142,9 +175,17 @@ impl McpServer {
         let id = raw_id.unwrap_or(Value::Null);
 
         let Some(Value::String(method)) = map.remove("method") else {
-            return has_id
-                .then(|| rpc_error(id, -32600, "Invalid Request: missing string `method`"));
+            return Some(rpc_error(
+                id,
+                -32600,
+                "Invalid Request: missing string `method`",
+            ));
         };
+
+        // JSON-RPC 2.0 §4.1: notifications (requests without an `id` member) must not be answered
+        if !has_id {
+            return None;
+        }
 
         let params = map.remove("params").unwrap_or_else(|| json!({}));
 
@@ -170,20 +211,14 @@ impl McpServer {
                 ))
             }
             "notifications/initialized" | "initialized" | "notifications/cancelled" => {
-                has_id.then(|| rpc_ok(id, json!({})))
+                Some(rpc_ok(id, json!({})))
             }
-            m if m.starts_with("notifications/") && !has_id => None,
             "ping" => Some(rpc_ok(id, json!({}))),
             "tools/list" => Some(rpc_ok(id, json!({ "tools": tools::tool_definitions() }))),
-            "tools/call" => {
-                if !has_id {
-                    return None;
-                }
-                Some(self.handle_tools_call(id, params).await)
-            }
+            "tools/call" => Some(self.handle_tools_call(id, params).await),
             "resources/list" => Some(rpc_ok(id, json!({ "resources": [] }))),
             "prompts/list" => Some(rpc_ok(id, json!({ "prompts": [] }))),
-            other => has_id.then(|| rpc_error(id, -32601, format!("Method not found: {other}"))),
+            other => Some(rpc_error(id, -32601, format!("Method not found: {other}"))),
         }
     }
 
@@ -313,9 +348,35 @@ impl McpServer {
     async fn run_subprocess(&self, args: &Value, cli_args: Vec<String>) -> Value {
         let pre_refresh = !self.login.is_isolated();
         let debug = self.debug;
-        self.with_target_config(args, false, |work_dir, target_cfg| async move {
-            tools::execute_cnb_subprocess(&cli_args, &work_dir, &target_cfg, debug, pre_refresh)
-                .await
+        let has_tool_host = args
+            .get("host")
+            .and_then(Value::as_str)
+            .is_some_and(|h| !h.trim().is_empty());
+        let has_tool_cwd = args
+            .get("cwd")
+            .and_then(Value::as_str)
+            .is_some_and(|c| !c.trim().is_empty());
+        let explicit_host = self.explicit_host;
+        let configured_repo = self.repo_override.clone();
+        let spill_dir = Arc::clone(&self.spill_dir);
+        let base_host = self.cfg.host.clone();
+
+        self.with_target_config(args, true, |work_dir, target_cfg| async move {
+            // Apply server-level `-R/--repo` unless the tool call passed an explicit `cwd` pointing to a git checkout
+            let effective_repo = configured_repo
+                .as_deref()
+                .filter(|_| !has_tool_cwd || repo::find_repo_root(&work_dir).is_none());
+            let clear_host_env = explicit_host || has_tool_host || target_cfg.host != base_host;
+            let ctx = SubprocessContext {
+                work_dir: &work_dir,
+                target_cfg: &target_cfg,
+                repo_override: effective_repo,
+                clear_host_env,
+                debug,
+                pre_refresh_token: pre_refresh,
+                spill_dir: spill_dir.path(),
+            };
+            tools::execute_cnb_subprocess(&cli_args, &ctx).await
         })
         .await
     }
@@ -687,6 +748,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(invalid_req["error"]["code"], -32600);
+
+        // Invalid request without `id` still returns -32600 with `id: null`
+        let invalid_no_id = server
+            .handle_raw_json(r#"{"jsonrpc":"2.0"}"#)
+            .await
+            .unwrap();
+        assert_eq!(invalid_no_id["error"]["code"], -32600);
+        assert!(invalid_no_id["id"].is_null());
+
+        // Notifications (valid method, no `id` member) must produce no response
+        assert!(
+            server
+                .handle_raw_json(r#"{"jsonrpc":"2.0","method":"ping"}"#)
+                .await
+                .is_none()
+        );
+        assert!(
+            server
+                .handle_raw_json(r#"{"jsonrpc":"2.0","method":"tools/list"}"#)
+                .await
+                .is_none()
+        );
 
         let not_found = server
             .handle_raw_json(r#"{"jsonrpc":"2.0","id":2,"method":"unknown/method"}"#)

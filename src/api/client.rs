@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue, USER_AGENT};
+use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 use reqwest::{Client as HttpClient, Method, RequestBuilder, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -113,9 +113,13 @@ impl Client {
             );
         }
         for (key, value) in headers {
-            if let Ok(val) = HeaderValue::from_str(value) {
-                req = req.header(key.as_str(), val);
-            }
+            let name = HeaderName::from_bytes(key.as_bytes()).map_err(|err| Error::Usage {
+                message: format!("invalid HTTP header name \"{key}\": {err}"),
+            })?;
+            let val = HeaderValue::from_str(value.trim()).map_err(|err| Error::Usage {
+                message: format!("invalid value for HTTP header \"{key}\": {err}"),
+            })?;
+            req = req.header(name, val);
         }
         if self.debug {
             eprintln!("[debug] -> {m} {target}");
@@ -438,5 +442,17 @@ mod tests {
         assert_eq!(truncate("你好世界", 2), "你好…");
         assert_eq!(truncate("", 0), "");
         assert_eq!(truncate("a", 0), "…");
+    }
+
+    #[tokio::test]
+    async fn raw_request_rejects_invalid_header_values() {
+        let c = Client::new("https://api.cnb.cool", None, false).unwrap();
+        let mut bad_headers = BTreeMap::new();
+        bad_headers.insert("X-Bad".to_string(), "line1\nline2".to_string());
+        let err = c
+            .raw_request("GET", "/user", &[], &bad_headers)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Usage { .. }));
     }
 }

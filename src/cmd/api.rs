@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 
 use crate::api::client;
 use crate::cmd::util;
+use crate::config;
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::output::{self, Template};
@@ -111,18 +112,68 @@ impl HttpMethod {
 }
 
 /// Normalize a user-supplied endpoint path or URL into an API path starting with `/`.
-pub fn normalize_endpoint(input: &str) -> String {
+///
+/// A leading `host[:port]/` segment is stripped only when `input` carried an
+/// explicit `http://` or `https://` scheme (rejecting foreign hosts that do not
+/// match `configured_host`), or when the leading segment matches
+/// `configured_host` / `api.<configured_host>`. Dotted organization names such
+/// as `acme.corp/rocket/-/pulls` remain intact.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn normalize_endpoint(input: &str, configured_host: &str) -> Result<String> {
+    normalize_endpoint_for_hosts(input, configured_host, None)
+}
+
+fn normalize_endpoint_for_hosts(
+    input: &str,
+    configured_host: &str,
+    api_endpoint: Option<&str>,
+) -> Result<String> {
     let s = input.trim();
-    let s = s
-        .trim_start_matches("https://")
-        .trim_start_matches("http://");
-    // Drop a leading host so `api.cnb.cool/user` and `cnb.cool/user` both work
-    let s = match s.split_once('/') {
-        Some((host, rest)) if host.contains('.') && !rest.is_empty() => rest,
-        _ => s,
+    if s.is_empty() {
+        return Err(Error::Usage {
+            message: "endpoint cannot be empty".into(),
+        });
+    }
+    let cfg_norm = config::normalize_host(configured_host);
+    let ep_norm = api_endpoint
+        .map(config::normalize_host)
+        .filter(|h| !h.is_empty());
+    let matches_host = |candidate: &str| -> bool {
+        let cand = config::normalize_host(candidate);
+        !cand.is_empty() && (cand == cfg_norm || ep_norm.as_deref() == Some(cand.as_str()))
     };
 
-    format!("/{}", s.trim_start_matches('/'))
+    if let Some(after_scheme) = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+    {
+        let (host_part, rest) = after_scheme.split_once('/').unwrap_or((after_scheme, ""));
+        if host_part.trim().is_empty() {
+            return Err(Error::Usage {
+                message: format!("invalid endpoint URL \"{s}\": missing host"),
+            });
+        }
+        if !matches_host(host_part) {
+            return Err(Error::Usage {
+                message: format!(
+                    "endpoint host \"{host_part}\" does not match configured host \"{configured_host}\""
+                ),
+            });
+        }
+        return Ok(format!("/{}", rest.trim_start_matches('/')));
+    }
+
+    let stripped = if !s.starts_with('/')
+        && let Some((first_seg, rest)) = s.split_once('/')
+        && !rest.is_empty()
+        && matches_host(first_seg)
+    {
+        rest
+    } else {
+        s
+    };
+
+    Ok(format!("/{}", stripped.trim_start_matches('/')))
 }
 
 /// Expand repo-relative `/-/` prefixes and `{repo}` placeholders
@@ -135,9 +186,9 @@ pub fn expand_endpoint_repo(normalized: &str, repo_slug: &str) -> String {
     expanded.replace("{repo}", repo_slug)
 }
 
-/// Parse `KEY<separator>VALUE` items into an ordered map.
-pub fn parse_key_values(items: &[String], separator: char) -> Result<BTreeMap<String, String>> {
-    let mut out = BTreeMap::new();
+/// Parse `KEY<separator>VALUE` items into an ordered vector preserving duplicate keys.
+pub fn parse_key_value_pairs(items: &[String], separator: char) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::with_capacity(items.len());
     for item in items {
         let (key, value) = item.split_once(separator).ok_or_else(|| Error::Usage {
             message: format!("invalid argument \"{item}\": expected KEY{separator}VALUE"),
@@ -148,10 +199,17 @@ pub fn parse_key_values(items: &[String], separator: char) -> Result<BTreeMap<St
                 message: format!("invalid argument \"{item}\": key is empty"),
             });
         }
-        out.insert(key.to_string(), value.to_string());
+        out.push((key.to_string(), value.to_string()));
     }
 
     Ok(out)
+}
+
+/// Parse `KEY<separator>VALUE` items into an ordered map.
+pub fn parse_key_values(items: &[String], separator: char) -> Result<BTreeMap<String, String>> {
+    Ok(parse_key_value_pairs(items, separator)?
+        .into_iter()
+        .collect())
 }
 
 /// Build a JSON object from typed (`--field`) and raw string (`--raw-field`) entries.
@@ -174,25 +232,30 @@ pub fn build_body(fields: &[String], raw_fields: &[String]) -> Result<Option<Val
 }
 
 pub async fn run(args: &ApiArgs, ctx: &Context) -> Result<()> {
-    let normalized = normalize_endpoint(&args.endpoint);
+    let api_ep = ctx.cfg.api_endpoint();
+    let normalized = normalize_endpoint_for_hosts(&args.endpoint, ctx.host(), Some(&api_ep))?;
     let path = if normalized.starts_with("/-/") || normalized.contains("{repo}") {
         let repo = ctx.repo_with_env(None).await?;
         expand_endpoint_repo(&normalized, &repo.slug())
     } else {
         normalized
     };
-    let query: Vec<(String, String)> = parse_key_values(&args.query, '=')?.into_iter().collect();
+    let query = parse_key_value_pairs(&args.query, '=')?;
     let headers = parse_key_values(&args.header, ':')?;
     let body = build_body(&args.field, &args.raw_field)?;
 
     if args.paginate || args.limit.is_some() {
         let mut all = Vec::new();
+        let mut first_include_headers = None;
         let mut page = 1usize;
         loop {
             let mut paged_query = query.clone();
             paged_query.push(("page".to_string(), page.to_string()));
             paged_query.push(("page_size".to_string(), "100".to_string()));
             let raw = request_raw(&path, args, ctx, &paged_query, &headers, body.as_ref()).await?;
+            if first_include_headers.is_none() {
+                first_include_headers = raw.include_headers;
+            }
             let page_value = decode_json_bytes(&raw.bytes, &path)?;
             let items = match page_value {
                 Value::Array(items) => items,
@@ -215,7 +278,12 @@ pub async fn run(args: &ApiArgs, ctx: &Context) -> Result<()> {
             }
         }
 
-        return emit_json_value(ctx, args, &Value::Array(all));
+        return emit_json_value(
+            ctx,
+            args,
+            &Value::Array(all),
+            first_include_headers.as_deref(),
+        );
     }
 
     let raw = request_raw(&path, args, ctx, &query, &headers, body.as_ref()).await?;
@@ -231,30 +299,41 @@ pub async fn run(args: &ApiArgs, ctx: &Context) -> Result<()> {
     if let Some(dest) = args.output.as_deref().filter(|p| *p != "-")
         && !wants_json_transform
     {
-        write_output_file(dest, &raw.bytes)?;
+        let mut payload = Vec::new();
+        if let Some(hdrs) = raw.include_headers.as_deref() {
+            payload.extend_from_slice(hdrs.as_bytes());
+        }
+        payload.extend_from_slice(&raw.bytes);
+        write_output_file(dest, &payload)?;
         ctx.out
-            .note(format!("saved {} bytes to {dest}", raw.bytes.len()));
+            .note(format!("saved {} bytes to {dest}", payload.len()));
         return Ok(());
     }
 
     if wants_json_transform {
         let value = decode_json_bytes(&raw.bytes, &path)?;
-        return emit_json_value(ctx, args, &value);
+        return emit_json_value(ctx, args, &value, raw.include_headers.as_deref());
     }
 
     if raw.bytes.is_empty() {
+        if let Some(hdrs) = raw.include_headers.as_deref() {
+            print!("{hdrs}");
+        }
         return Ok(());
     }
     if is_json_content_type(raw.content_type.as_deref())
         && let Ok(value) = serde_json::from_slice::<Value>(&raw.bytes)
     {
-        return emit_json_value(ctx, args, &value);
+        return emit_json_value(ctx, args, &value, raw.include_headers.as_deref());
     }
 
     if !is_binary_payload(&raw.bytes, raw.content_type.as_deref())
         || args.output.as_deref() == Some("-")
         || !ctx.out.is_tty()
     {
+        if let Some(hdrs) = raw.include_headers.as_deref() {
+            write_stdout(hdrs.as_bytes())?;
+        }
         return write_stdout(&raw.bytes);
     }
 
@@ -269,6 +348,7 @@ pub async fn run(args: &ApiArgs, ctx: &Context) -> Result<()> {
 struct RawResponse {
     bytes: Vec<u8>,
     content_type: Option<String>,
+    include_headers: Option<String>,
 }
 
 async fn request_raw(
@@ -281,11 +361,7 @@ async fn request_raw(
 ) -> Result<RawResponse> {
     let method = args.method.as_str();
     let url = ctx.client.url(path);
-    let mut req = ctx
-        .client
-        .raw_request(method, &url, query, headers)
-        .await
-        .map_err(map_request_error)?;
+    let mut req = ctx.client.raw_request(method, &url, query, headers).await?;
 
     if let Some(body) = body {
         req = req.json(body);
@@ -298,15 +374,18 @@ async fn request_raw(
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    if args.include {
-        print!(
-            "{}",
-            format_include_headers(response.version(), status, response.headers())
-        );
-    }
+    let include_headers = args
+        .include
+        .then(|| format_include_headers(response.version(), status, response.headers()));
     let bytes = response.bytes().await.map_err(map_request_error)?.to_vec();
 
     if !status.is_success() {
+        if let Some(hdrs) = include_headers.as_deref()
+            && !args.silent
+            && args.output.as_deref().is_none_or(|p| p == "-")
+        {
+            print!("{hdrs}");
+        }
         return Err(client::error_from_body(
             status.as_u16(),
             &String::from_utf8_lossy(&bytes),
@@ -317,6 +396,7 @@ async fn request_raw(
     Ok(RawResponse {
         bytes,
         content_type,
+        include_headers,
     })
 }
 
@@ -405,15 +485,29 @@ fn map_request_error(e: impl Display) -> Error {
     }
 }
 
-fn emit_json_value(ctx: &Context, args: &ApiArgs, value: &Value) -> Result<()> {
+fn emit_json_value(
+    ctx: &Context,
+    args: &ApiArgs,
+    value: &Value,
+    include_headers: Option<&str>,
+) -> Result<()> {
     if args.silent {
         return Ok(());
     }
-    let fields = args.json.as_deref().unwrap_or_default();
+    let fields: Vec<String> = args
+        .json
+        .as_ref()
+        .map(|v| {
+            v.iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     let projected = if fields.is_empty() {
         value.clone()
     } else {
-        output::project_fields(value, fields)?
+        output::project_fields(value, &fields)?
     };
     let rendered = if let Some(template) = &args.template {
         Template::new(template)
@@ -426,18 +520,26 @@ fn emit_json_value(ctx: &Context, args: &ApiArgs, value: &Value) -> Result<()> {
     } else {
         serde_json::to_string(&projected)?
     };
-    if rendered.is_empty() && args.template.is_none() {
-        return Ok(());
-    }
     if let Some(dest) = args.output.as_deref().filter(|p| *p != "-") {
-        let content = if rendered.ends_with('\n') {
-            rendered
-        } else {
-            format!("{rendered}\n")
-        };
+        let mut content = String::new();
+        if let Some(hdrs) = include_headers {
+            content.push_str(hdrs);
+        }
+        if !rendered.is_empty() || args.template.is_some() {
+            content.push_str(&rendered);
+            if !content.is_empty() && !rendered.ends_with('\n') {
+                content.push('\n');
+            }
+        }
         write_output_file(dest, content.as_bytes())?;
         ctx.out
             .note(format!("saved {} bytes to {dest}", content.len()));
+        return Ok(());
+    }
+    if let Some(hdrs) = include_headers {
+        print!("{hdrs}");
+    }
+    if rendered.is_empty() && args.template.is_none() {
         return Ok(());
     }
     if rendered.ends_with('\n') {
@@ -458,14 +560,47 @@ mod tests {
 
     #[test]
     fn endpoint_forms_are_normalized() {
-        assert_eq!(normalize_endpoint("user"), "/user");
-        assert_eq!(normalize_endpoint("/user"), "/user");
-        assert_eq!(normalize_endpoint("https://api.cnb.cool/user"), "/user");
+        assert_eq!(normalize_endpoint("user", "cnb.cool").unwrap(), "/user");
+        assert_eq!(normalize_endpoint("/user", "cnb.cool").unwrap(), "/user");
         assert_eq!(
-            normalize_endpoint("api.cnb.cool/cnb/cnb-cli/-/pulls"),
+            normalize_endpoint("https://api.cnb.cool/user", "cnb.cool").unwrap(),
+            "/user"
+        );
+        assert_eq!(
+            normalize_endpoint("api.cnb.cool/cnb/cnb-cli/-/pulls", "cnb.cool").unwrap(),
             "/cnb/cnb-cli/-/pulls"
         );
-        assert_eq!(normalize_endpoint("  /user  "), "/user");
+        assert_eq!(
+            normalize_endpoint("cnb.cool/cnb/cnb-cli/-/pulls", "cnb.cool").unwrap(),
+            "/cnb/cnb-cli/-/pulls"
+        );
+        assert_eq!(
+            normalize_endpoint("acme.corp/rocket/-/pulls", "cnb.cool").unwrap(),
+            "/acme.corp/rocket/-/pulls"
+        );
+        assert_eq!(
+            normalize_endpoint("http://127.0.0.1:57408/user", "127.0.0.1:57408").unwrap(),
+            "/user"
+        );
+        assert_eq!(
+            normalize_endpoint("http://localhost:57408/user", "localhost:57408").unwrap(),
+            "/user"
+        );
+        assert_eq!(
+            normalize_endpoint_for_hosts(
+                "http://127.0.0.1:57408/user",
+                "cnb.cool",
+                Some("http://127.0.0.1:57408")
+            )
+            .unwrap(),
+            "/user"
+        );
+        assert!(normalize_endpoint("https://evil.example.com/user", "cnb.cool").is_err());
+        assert!(normalize_endpoint("   ", "cnb.cool").is_err());
+        assert_eq!(
+            normalize_endpoint("  /user  ", "cnb.cool").unwrap(),
+            "/user"
+        );
     }
 
     #[test]
@@ -506,6 +641,16 @@ mod tests {
 
         let query = parse_key_values(&["url=https://x.dev/a=b".into()], '=').unwrap();
         assert_eq!(query["url"], "https://x.dev/a=b");
+
+        let dup_query =
+            parse_key_value_pairs(&["label=bug".into(), "label=security".into()], '=').unwrap();
+        assert_eq!(
+            dup_query,
+            vec![
+                ("label".to_string(), "bug".to_string()),
+                ("label".to_string(), "security".to_string())
+            ]
+        );
     }
 
     #[test]

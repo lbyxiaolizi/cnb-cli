@@ -3,12 +3,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use super::output;
@@ -27,6 +29,17 @@ struct PendingLogin {
     verification_url: String,
     user_code: String,
     deadline: Instant,
+    cancelled: Arc<AtomicBool>,
+    abort_handle: Option<AbortHandle>,
+}
+
+impl PendingLogin {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Some(ref handle) = self.abort_handle {
+            handle.abort();
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -143,13 +156,15 @@ impl LoginStore {
         {
             let mut guard = self.state.lock().unwrap();
             if let Some(p) = guard.pending.get(&target_cfg.host) {
-                if Instant::now() < p.deadline {
+                if Instant::now() < p.deadline && !p.cancelled.load(Ordering::SeqCst) {
                     return output::tool_ok(format!(
                         "Device authorization for {} is already in progress:\nverification_url: {}\nuser_code: {}\n\nOpen the URL in your browser and call cnb_status once authorized.",
                         target_cfg.host, p.verification_url, p.user_code
                     ));
                 }
-                guard.pending.remove(&target_cfg.host);
+                if let Some(old) = guard.pending.remove(&target_cfg.host) {
+                    old.cancel();
+                }
             }
         }
 
@@ -169,7 +184,10 @@ impl LoginStore {
         let device_code = device.device_code.clone();
         let mut interval = device.interval_secs();
         // Allow fast 1s..5s polling against local mock servers while honoring RFC defaults remotely
-        if oauth_base.starts_with("http://127.0.0.1") || oauth_base.starts_with("http://localhost")
+        if oauth_base.starts_with("http://127.0.0.1:")
+            || oauth_base == "http://127.0.0.1"
+            || oauth_base.starts_with("http://localhost:")
+            || oauth_base == "http://localhost"
         {
             interval = device.interval.filter(|&i| i > 0).unwrap_or(1).min(5);
         }
@@ -179,78 +197,102 @@ impl LoginStore {
             .map_or(MAX_LOGIN_POLL_SECS, |s| (s as u64).min(MAX_LOGIN_POLL_SECS));
         let deadline = Instant::now() + Duration::from_secs(ttl);
 
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled_for_task = Arc::clone(&cancelled);
+        let store = self.clone();
+        let host_key = target_cfg.host.clone();
+        let join_handle =
+            tokio::spawn(async move {
+                loop {
+                    if cancelled_for_task.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        store.record_failure(
+                            host_key,
+                            "device code expired before authorization completed".into(),
+                            &cancelled_for_task,
+                        );
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(interval)).await;
+                    if cancelled_for_task.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match auth::poll_for_token(&oauth_base, DEFAULT_CLIENT_ID, &device_code, debug)
+                        .await
+                    {
+                        Ok(PollOutcome::Pending) => {}
+                        Ok(PollOutcome::SlowDown) => {
+                            interval = (interval + 5).min(60);
+                        }
+                        Ok(PollOutcome::Ready(token)) => {
+                            if cancelled_for_task.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if token.access_token.trim().is_empty() {
+                                store.record_failure(
+                                    host_key,
+                                    "server returned an empty access_token".into(),
+                                    &cancelled_for_task,
+                                );
+                                break;
+                            }
+                            let cred = Credential {
+                                access_token: token.access_token,
+                                refresh_token: token.refresh_token,
+                                expires_at: token.expires_in.map(|s| time::now_secs() + s),
+                                token_type: token.token_type.or_else(|| Some("bearer".into())),
+                                scope: token.scope,
+                                platform_url: oauth_base.clone(),
+                                client_id: DEFAULT_CLIENT_ID.to_string(),
+                                login_host: Some(oauth_base.clone()),
+                                login: None,
+                            };
+                            let save_res = store.save_cred(&host_key, &cred);
+                            match save_res {
+                                Ok(()) => {
+                                    let mut guard = store.state.lock().unwrap();
+                                    if guard.pending.get(&host_key).is_some_and(|p| {
+                                        Arc::ptr_eq(&p.cancelled, &cancelled_for_task)
+                                    }) {
+                                        guard.pending.remove(&host_key);
+                                    }
+                                }
+                                Err(e) => {
+                                    store.record_failure(
+                                        host_key,
+                                        format!("failed to persist token: {e}"),
+                                        &cancelled_for_task,
+                                    );
+                                }
+                            }
+                            break;
+                        }
+                        Err(e) => {
+                            store.record_failure(host_key, e.to_string(), &cancelled_for_task);
+                            break;
+                        }
+                    }
+                }
+            });
+
         {
             let mut guard = self.state.lock().unwrap();
             guard.last_error.remove(&target_cfg.host);
-            guard.pending.insert(
+            if let Some(prev) = guard.pending.insert(
                 target_cfg.host.clone(),
                 PendingLogin {
                     verification_url: verification_url.clone(),
                     user_code: user_code.clone(),
                     deadline,
+                    cancelled,
+                    abort_handle: Some(join_handle.abort_handle()),
                 },
-            );
-        }
-
-        let store = self.clone();
-        let host_key = target_cfg.host.clone();
-        tokio::spawn(async move {
-            loop {
-                if Instant::now() >= deadline {
-                    store.record_failure(
-                        host_key,
-                        "device code expired before authorization completed".into(),
-                    );
-                    break;
-                }
-                tokio::time::sleep(Duration::from_secs(interval)).await;
-                match auth::poll_for_token(&oauth_base, DEFAULT_CLIENT_ID, &device_code, debug)
-                    .await
-                {
-                    Ok(PollOutcome::Pending) => {}
-                    Ok(PollOutcome::SlowDown) => {
-                        interval = (interval + 5).min(60);
-                    }
-                    Ok(PollOutcome::Ready(token)) => {
-                        if token.access_token.trim().is_empty() {
-                            store.record_failure(
-                                host_key,
-                                "server returned an empty access_token".into(),
-                            );
-                            break;
-                        }
-                        let cred = Credential {
-                            access_token: token.access_token,
-                            refresh_token: token.refresh_token,
-                            expires_at: token.expires_in.map(|s| time::now_secs() + s),
-                            token_type: token.token_type.or_else(|| Some("bearer".into())),
-                            scope: token.scope,
-                            platform_url: oauth_base.clone(),
-                            client_id: DEFAULT_CLIENT_ID.to_string(),
-                            login_host: Some(oauth_base.clone()),
-                            login: None,
-                        };
-                        let save_res = store.save_cred(&host_key, &cred);
-                        match save_res {
-                            Ok(()) => {
-                                store.state.lock().unwrap().pending.remove(&host_key);
-                            }
-                            Err(e) => {
-                                store.record_failure(
-                                    host_key,
-                                    format!("failed to persist token: {e}"),
-                                );
-                            }
-                        }
-                        break;
-                    }
-                    Err(e) => {
-                        store.record_failure(host_key, e.to_string());
-                        break;
-                    }
-                }
+            ) {
+                prev.cancel();
             }
-        });
+        }
 
         let valid_mins = (ttl / 60).max(1);
         output::tool_ok(format!(
@@ -259,16 +301,27 @@ impl LoginStore {
         ))
     }
 
-    fn record_failure(&self, host: String, message: String) {
+    fn record_failure(&self, host: String, message: String, task_cancelled: &Arc<AtomicBool>) {
+        if task_cancelled.load(Ordering::SeqCst) {
+            return;
+        }
         let mut guard = self.state.lock().unwrap();
-        guard.pending.remove(&host);
+        if guard
+            .pending
+            .get(&host)
+            .is_some_and(|p| Arc::ptr_eq(&p.cancelled, task_cancelled))
+        {
+            guard.pending.remove(&host);
+        }
         guard.last_error.insert(host, message);
     }
 
     pub(super) async fn logout(&self, target_cfg: &Config, debug: bool) -> Value {
         {
             let mut guard = self.state.lock().unwrap();
-            guard.pending.remove(&target_cfg.host);
+            if let Some(pending) = guard.pending.remove(&target_cfg.host) {
+                pending.cancel();
+            }
             guard.last_error.remove(&target_cfg.host);
         }
 
@@ -317,9 +370,6 @@ impl LoginStore {
 
     fn save_cred(&self, host: &str, cred: &Credential) -> Result<()> {
         if let Some(ref path) = self.isolated_token_file {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
             let mut env = if path.exists() {
                 let raw = fs::read_to_string(path)?;
                 serde_json::from_str::<IsolatedTokenEnvelope>(&raw).unwrap_or_default()
@@ -327,7 +377,7 @@ impl LoginStore {
                 IsolatedTokenEnvelope::default()
             };
             env.auths.insert(normalize_or_default(host), cred.clone());
-            fs::write(path, serde_json::to_string_pretty(&env)?)?;
+            output::write_private_file(path, &serde_json::to_string_pretty(&env)?)?;
             return Ok(());
         }
         config::save_credential(host, cred)
@@ -344,7 +394,7 @@ impl LoginStore {
             if env.auths.is_empty() {
                 let _ = fs::remove_file(path);
             } else {
-                fs::write(path, serde_json::to_string_pretty(&env)?)?;
+                output::write_private_file(path, &serde_json::to_string_pretty(&env)?)?;
             }
             return Ok(removed);
         }

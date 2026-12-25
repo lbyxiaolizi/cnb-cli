@@ -42,8 +42,8 @@ pub enum Error {
     #[error("{}", format_network_error(message, detail))]
     Network { message: String, detail: String },
 
-    /// Unexpected response shape that could not be decoded.
-    #[error("could not parse CNB response for {what}: {message}")]
+    /// Unexpected response shape or local configuration that could not be decoded.
+    #[error("{}", format_decode_error(what, message))]
     Decode { what: String, message: String },
 
     /// Local filesystem or configuration problem.
@@ -76,6 +76,18 @@ fn format_network_error(message: &str, detail: &str) -> String {
         format!("network error: {message}")
     } else {
         format!("network error: {message} ({detail})")
+    }
+}
+
+fn format_decode_error(what: &str, message: &str) -> String {
+    if what.starts_with("config")
+        || what.starts_with("credential")
+        || what == "yaml"
+        || what == "jq input"
+    {
+        format!("failed to parse {what}: {message}")
+    } else {
+        format!("could not parse CNB response for {what}: {message}")
     }
 }
 

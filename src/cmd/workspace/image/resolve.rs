@@ -283,7 +283,8 @@ pub(super) async fn image_list(args: &ImageListArgs, ctx: &Context) -> Result<()
         }
     };
 
-    let list_path = format!("/{owner}/-/packages");
+    let enc_owner = util::encode_path(&owner);
+    let list_path = format!("/{enc_owner}/-/packages");
     let limit = args.out.limit.unwrap_or(30);
     let mut query: Vec<(&str, String)> = vec![
         ("type", "docker".into()),
@@ -308,7 +309,7 @@ pub(super) async fn image_list(args: &ImageListArgs, ctx: &Context) -> Result<()
             continue;
         };
         let tags_path = format!(
-            "/{owner}/-/packages/docker/{}/-/tags",
+            "/{enc_owner}/-/packages/docker/{}/-/tags",
             util::encode_path(pkg_name.trim_matches('/'))
         );
         let tags: Vec<String> = match ctx.client.get::<Value>(&tags_path, &[]).await {

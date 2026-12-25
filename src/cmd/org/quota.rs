@@ -145,7 +145,7 @@ pub async fn repos(args: &QuotaReposArgs, ctx: &Context) -> Result<()> {
         args.out.template.as_deref(),
         || {
             if volumes.is_empty() {
-                ctx.out.line("no usage recorded");
+                ctx.out.note("no usage recorded");
                 return;
             }
             ctx.out.table(|t: &mut Table| {

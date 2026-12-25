@@ -1,7 +1,7 @@
-FROM rustlang/rust:nightly-bookworm AS builder
+FROM rust:1-bookworm AS builder
 
 WORKDIR /src
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY .cargo/config.toml .cargo/config.toml
 COPY src ./src
 RUN cargo build --release --locked

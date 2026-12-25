@@ -68,7 +68,15 @@ pub struct OutputArgs {
 
 impl OutputArgs {
     pub fn fields(&self) -> Vec<String> {
-        self.json.clone().unwrap_or_default()
+        self.json
+            .as_ref()
+            .map(|v| {
+                v.iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// `--paginate` or an explicit `--limit` both force a full walk.
@@ -97,7 +105,7 @@ pub fn resolve_format(
     {
         return config::parse_output_format(raw);
     }
-    Ok(Format::Table)
+    Ok(Format::Auto)
 }
 
 /// Extract `--jq` from whichever subcommand level supplied it.
@@ -227,22 +235,26 @@ mod tests {
         );
         assert_eq!(detect_jq(&m_api_jq).as_deref(), Some(".username"));
 
-        let m_table = build().try_get_matches_from(["cnb", "pr", "list"]).unwrap();
+        let m_default = build().try_get_matches_from(["cnb", "pr", "list"]).unwrap();
         assert_eq!(
-            resolve_format(&m_table, &Config::default(), None).unwrap(),
-            Format::Table
+            resolve_format(&m_default, &Config::default(), None).unwrap(),
+            Format::Auto
         );
         let json_cfg = Config {
             format: Some("json".into()),
             ..Config::default()
         };
         assert_eq!(
-            resolve_format(&m_table, &json_cfg, None).unwrap(),
+            resolve_format(&m_default, &json_cfg, None).unwrap(),
             Format::Json
         );
         assert_eq!(
-            resolve_format(&m_table, &json_cfg, Some("table")).unwrap(),
+            resolve_format(&m_default, &json_cfg, Some("table")).unwrap(),
             Format::Table
+        );
+        assert_eq!(
+            resolve_format(&m_default, &json_cfg, Some("tsv")).unwrap(),
+            Format::Tsv
         );
         assert_eq!(
             resolve_format(&m_api_jq, &Config::default(), Some("table")).unwrap(),

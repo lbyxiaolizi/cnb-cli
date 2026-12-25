@@ -8,6 +8,7 @@ use super::{
     normalize_status, resolve_sn, summarize,
 };
 use crate::api::model::BuildStatus;
+use crate::cmd::util;
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::output;
@@ -18,7 +19,10 @@ pub(super) async fn watch(args: &WatchArgs, ctx: &Context) -> Result<()> {
     let sn = resolve_sn(args.sn.as_deref())?;
     let interval = normalize_interval(args.interval);
     let budget = args.timeout.unwrap_or(MAX_WATCH_SECS);
-    let path = ctx.repo_path(&repo, &format!("build/status/{sn}"));
+    let path = ctx.repo_path(
+        &repo,
+        &format!("build/status/{}", util::encode_segment(&sn)),
+    );
     let color = ctx.out.color();
 
     let start = Instant::now();
@@ -96,7 +100,7 @@ pub(super) async fn watch(args: &WatchArgs, ctx: &Context) -> Result<()> {
 }
 
 pub(super) async fn wait_for_terminal(ctx: &Context, repo: &RepoRef, sn: &str) -> Result<()> {
-    let path = ctx.repo_path(repo, &format!("build/status/{sn}"));
+    let path = ctx.repo_path(repo, &format!("build/status/{}", util::encode_segment(sn)));
     loop {
         let status: BuildStatus = ctx.client.get(&path, &[]).await?;
         let overall = normalize_status(status.status.as_deref());

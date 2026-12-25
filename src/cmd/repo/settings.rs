@@ -19,12 +19,19 @@ use crate::output;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BranchProtection {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_pushes: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_force_pushes: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_deletions: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub required_pull_request_reviews: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub required_status_checks: Option<bool>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,

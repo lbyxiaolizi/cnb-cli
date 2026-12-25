@@ -37,10 +37,6 @@ pub struct GetArgs {
     /// Configuration key, e.g. `host` or `editor`
     #[arg(value_name = "KEY")]
     pub key: String,
-
-    /// The hostname the key applies to
-    #[arg(short = 'H', long, value_name = "HOST")]
-    pub host: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -50,18 +46,12 @@ pub struct SetArgs {
 
     #[arg(value_name = "VALUE")]
     pub value: String,
-
-    #[arg(short = 'H', long, value_name = "HOST")]
-    pub host: Option<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct UnsetArgs {
     #[arg(value_name = "KEY")]
     pub key: String,
-
-    #[arg(short = 'H', long, value_name = "HOST")]
-    pub host: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -107,8 +97,8 @@ fn get(args: &GetArgs, cfg: &Config) -> Result<()> {
     }
 }
 
-fn set(args: &SetArgs, cfg: &Config) -> Result<()> {
-    let mut cfg = cfg.clone();
+fn set(args: &SetArgs, _cfg: &Config) -> Result<()> {
+    let mut cfg = Config::load_raw()?;
     apply(&mut cfg, &args.key, &args.value)?;
     cfg.save()?;
     println!("Set {} to {}", args.key, args.value);
@@ -116,8 +106,8 @@ fn set(args: &SetArgs, cfg: &Config) -> Result<()> {
     Ok(())
 }
 
-fn unset(args: &UnsetArgs, cfg: &Config) -> Result<()> {
-    let mut cfg = cfg.clone();
+fn unset(args: &UnsetArgs, _cfg: &Config) -> Result<()> {
+    let mut cfg = Config::load_raw()?;
     match args.key.as_str() {
         "host" => cfg.host = config::DEFAULT_HOST.to_string(),
         "browser" | "editor" | "pager" | "format" => clear(&mut cfg, &args.key),
@@ -165,8 +155,20 @@ fn path() -> Result<()> {
 
 fn origin_of(key: &str) -> &'static str {
     match key {
-        "host" if env::var("CNB_HOST").is_ok() => "env:CNB_HOST",
-        "format" if env::var("CNB_FORMAT").is_ok() => "env:CNB_FORMAT",
+        "host"
+            if env::var("CNB_HOST")
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty()) =>
+        {
+            "env:CNB_HOST"
+        }
+        "format"
+            if env::var("CNB_FORMAT")
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty()) =>
+        {
+            "env:CNB_FORMAT"
+        }
         _ => "config",
     }
 }
@@ -178,7 +180,12 @@ fn lookup(cfg: &Config, key: &str) -> Result<Option<String>> {
         "git_protocol" => Some(cfg.git_protocol.clone()),
         "editor" => cfg.editor.clone(),
         "pager" => cfg.pager.clone(),
-        "format" => cfg.format.clone(),
+        "format" => env::var("CNB_FORMAT")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty())
+            .or_else(|| cfg.format.clone())
+            .or_else(|| Some("auto".to_string())),
         "no_color" => Some(cfg.no_color.to_string()),
         other => cfg.extra.get(other).map(json_value_to_string),
     };
@@ -200,7 +207,15 @@ fn lookup(cfg: &Config, key: &str) -> Result<Option<String>> {
 
 fn apply(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
     match key {
-        "host" => cfg.host = value.trim().to_string(),
+        "host" => {
+            let norm = config::normalize_host(value);
+            if norm.is_empty() {
+                return Err(Error::Usage {
+                    message: format!("invalid host \"{value}\": host cannot be empty"),
+                });
+            }
+            cfg.host = norm;
+        }
         "browser" => cfg.browser = Some(value.to_string()),
         "git_protocol" => {
             if value != "https" {
@@ -215,7 +230,9 @@ fn apply(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
         "format" => {
             let parsed = config::parse_output_format(value)?;
             cfg.format = Some(match parsed {
+                crate::output::Format::Auto => "auto".to_string(),
                 crate::output::Format::Table => "table".to_string(),
+                crate::output::Format::Tsv => "tsv".to_string(),
                 crate::output::Format::Json => "json".to_string(),
             });
         }
@@ -291,8 +308,16 @@ mod tests {
         assert!(!c.no_color);
         assert!(apply(&mut c, "no_color", "maybe").is_err());
 
+        apply(&mut c, "host", "https://api.cnb.example.com:8443/").unwrap();
+        assert_eq!(c.host, "cnb.example.com:8443");
+        assert!(apply(&mut c, "host", "   ").is_err());
+
         apply(&mut c, "format", "JSON").unwrap();
         assert_eq!(c.format.as_deref(), Some("json"));
+        apply(&mut c, "format", "tsv").unwrap();
+        assert_eq!(c.format.as_deref(), Some("tsv"));
+        apply(&mut c, "format", "auto").unwrap();
+        assert_eq!(c.format.as_deref(), Some("auto"));
         apply(&mut c, "format", "table").unwrap();
         assert_eq!(c.format.as_deref(), Some("table"));
         assert!(apply(&mut c, "format", "yaml").is_err());

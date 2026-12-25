@@ -20,7 +20,9 @@ where
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct WorkspacePageInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub page_size: Option<i64>,
 }
 
@@ -28,21 +30,37 @@ pub struct WorkspacePageInfo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct WorkspaceInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub create_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub file_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub file_list: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_stash_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repo_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ssh: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
 }
 
@@ -76,12 +94,21 @@ impl WorkspaceInfo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct WorkspaceListResult {
-    #[serde(rename = "hasMore", alias = "has_more")]
+    #[serde(
+        rename = "hasMore",
+        alias = "has_more",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub has_more: Option<bool>,
     #[serde(deserialize_with = "de_null_default")]
     pub list: Vec<WorkspaceInfo>,
-    #[serde(rename = "pageInfo", alias = "page_info")]
+    #[serde(
+        rename = "pageInfo",
+        alias = "page_info",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub page_info: Option<WorkspacePageInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<i64>,
 }
 
@@ -99,10 +126,17 @@ pub struct StartWorkspaceReq {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct StartWorkspaceResult {
-    #[serde(rename = "buildLogUrl", alias = "build_log_url")]
+    #[serde(
+        rename = "buildLogUrl",
+        alias = "build_log_url",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub build_log_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
 }
 
@@ -110,29 +144,61 @@ pub struct StartWorkspaceResult {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct WorkspaceDetailResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub antigravity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub codebuddy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub codebuddycn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub codebuddyweb: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     #[serde(deserialize_with = "de_null_default")]
     pub jetbrains: BTreeMap<String, String>,
-    #[serde(rename = "jumpUrl", alias = "jump_url")]
+    #[serde(
+        rename = "jumpUrl",
+        alias = "jump_url",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub jump_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub qoder: Option<String>,
-    #[serde(rename = "remoteSsh", alias = "remote_ssh")]
+    #[serde(
+        rename = "remoteSsh",
+        alias = "remote_ssh",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub remote_ssh: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ssh: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trae: Option<String>,
-    #[serde(rename = "trae-cn", alias = "trae_cn")]
+    #[serde(
+        rename = "trae-cn",
+        alias = "trae_cn",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub trae_cn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub vscode: Option<String>,
-    #[serde(rename = "vscode-insiders", alias = "vscode_insiders")]
+    #[serde(
+        rename = "vscode-insiders",
+        alias = "vscode_insiders",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub vscode_insiders: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub webide: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub windsurf: Option<String>,
-    #[serde(rename = "windsurf-next", alias = "windsurf_next")]
+    #[serde(
+        rename = "windsurf-next",
+        alias = "windsurf_next",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub windsurf_next: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub zed: Option<String>,
 }
 
@@ -187,9 +253,15 @@ pub struct WorkspaceStopReq {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct WorkspaceStopResult {
-    #[serde(rename = "buildLogUrl", alias = "build_log_url")]
+    #[serde(
+        rename = "buildLogUrl",
+        alias = "build_log_url",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub build_log_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sn: Option<String>,
 }
 
@@ -211,7 +283,9 @@ pub struct WorkspaceDeleteReq {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct WorkspaceDeleteResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 
@@ -305,5 +379,26 @@ mod tests {
             ..WorkspaceInfo::default()
         };
         assert!(!restored.has_unrestored_backup());
+    }
+
+    #[test]
+    fn serialized_workspace_models_omit_none_fields() {
+        let info = WorkspaceInfo {
+            sn: Some("cnb-42".into()),
+            status: Some("running".into()),
+            ..WorkspaceInfo::default()
+        };
+        let val = serde_json::to_value(&info).unwrap();
+        assert_eq!(val["sn"], "cnb-42");
+        assert_eq!(val["status"], "running");
+        assert!(val.get("file_list").is_none());
+
+        let detail = WorkspaceDetailResult {
+            ssh: Some("ssh -p 2201 cnb@cnb.space".into()),
+            ..WorkspaceDetailResult::default()
+        };
+        let dval = serde_json::to_value(&detail).unwrap();
+        assert_eq!(dval["ssh"], "ssh -p 2201 cnb@cnb.space");
+        assert!(dval.get("cursor").is_none());
     }
 }

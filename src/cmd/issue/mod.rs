@@ -157,4 +157,32 @@ mod tests {
         assert_eq!(state_label(None, false), "unknown");
         assert!(state_label(Some("closed"), true).contains("closed"));
     }
+
+    #[test]
+    fn issue_urls_follow_repo_layout() {
+        use std::path::PathBuf;
+
+        use crate::api::client::Client;
+        use crate::auth::Auth;
+        use crate::config::Config;
+        use crate::output::{Format, Output};
+
+        let ctx = Context {
+            cfg: Config {
+                host: "cnb.cool".into(),
+                ..Config::default()
+            },
+            out: Output::new(Format::Table, false, None),
+            client: Client::new("https://api.cnb.cool", None, false).unwrap(),
+            auth: Auth::new(Config::default(), false),
+            cwd: PathBuf::from("."),
+            debug: false,
+            repo_override: None,
+        };
+        let repo = RepoRef::new("acme", "rocket");
+        assert_eq!(
+            issue_url(&ctx, &repo, "42"),
+            "https://cnb.cool/acme/rocket/-/issues/42"
+        );
+    }
 }

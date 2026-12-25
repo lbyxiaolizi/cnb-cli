@@ -324,7 +324,7 @@ cnb mcp [OPTIONS]
   - **NDJSON（换行分隔 JSON）**：Claude Code、CodeBuddy、Cursor、Antigravity 及 MCP 官方 SDK 默认的 stdio 传输方式（每条 JSON 单行结尾 `\n`）。
   - **`Content-Length:` HTTP/LSP 头**：兼容采用 `Content-Length: <UTF-8字节数>\r\n\r\n<JSON>`（支持附带 `Content-Type:` 头）的 LSP 风格 MCP 客户端。
 - **多版本协议协商**：支持 `2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25` 协议版本（未知版本自动回退协商为 `2024-11-05`），实现 `initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`（以及兼容客户端探测的 `resources/list`、`prompts/list` 与 JSON-RPC 批处理数组）。
-- **>100 KiB 大输出智能截断与临时文件落盘**：当 `cnb_run` 或 `cnb_ws_*` 子命令输出超过 **100 KiB**（`102,400` 字节）时，服务端严格对齐 UTF-8 多字节字符边界，仅内联返回开头 **40 KiB** 与结尾 **40 KiB**，同时将完整原始日志写入系统临时目录 `$TMPDIR/cnb-mcp/cnb-mcp-<pid>-<timestamp>-<seq>.log`（Unix 下自动设为 `0600` 私有权限），并在返回文本中附上该临时文件绝对路径，既避免大日志冲爆上下文，又保证中间细节零丢失。
+- **>100 KiB 大输出智能截断与私有会话临时目录落盘**：当 `cnb_run` 或 `cnb_ws_*` 子命令输出超过 **100 KiB**（`102,400` 字节）时，服务端严格对齐 UTF-8 多字节字符边界，仅内联返回开头 **40 KiB** 与结尾 **40 KiB**，同时将完整原始日志原子写入用户私有会话目录 `~/.cnb/mcp-logs/session-<pid>-<seq>/cnb-mcp-<pid>-<timestamp>-<seq>.log`（目录 `0700`、文件创建即 `0600` 私有权限，并在 MCP 会话结束退出时自动清理），并在返回文本中附上该文件绝对路径，既避免大日志冲爆上下文，又保证中间细节零丢失且无多用户 `/tmp` 泄露风险。
 - **纯净流隔离**：子进程自动注入 `NO_COLOR=1` 去除 ANSI 转义码；所有调试信息（`--debug`）仅写往 `stderr`，确保 `stdout` 永远只有合法的 JSON-RPC 帧。
 
 #### `cnb mcp` 启动选项与平台/仓库推断优先级
@@ -481,8 +481,9 @@ claude mcp add --transport stdio cnb -- cnb mcp
 - **输入参数**：
   - `args`（`string[]`，**必填**）：`cnb` 之后的参数数组。**原样传给 `cnb` 进程，不经过 Shell**——包含换行符、引号、反引号或 `$` 的多行 Issue/PR 正文只需直接作为单个数组元素传入，无需任何 Shell 转义。
   - `cwd`（`string`，可选）：子进程执行目录（用于推断仓库及解析 `-f` 等相对路径文件）。
+  - `host`（`string`，可选）：显式覆盖目标 CNB 平台域名。
 - **安全拦截与输出约定**：
-  - **拦截列表**：禁止在 `cnb_run` 内递归调用 `mcp`（如 `["mcp"]`），并禁止交互式登录 `["login"]` / `["auth", "login"]`（但允许传 `--help` / `-h` 查看帮助；登录请使用 `cnb_login`）。
+  - **拦截列表**：禁止在 `cnb_run` 内递归调用 `mcp`（如 `["mcp"]`），禁止交互式登录 `["login"]` / `["auth", "login"]`（允许传 `--help` / `-h` 查看帮助；登录请使用 `cnb_login`），并禁止会无限阻塞的交互隧道与流式命令（交互式 `ws ssh`［`ws ssh --config` 允许］、`ws ports forward`、`run/ws logs -f/--follow`）。单次子进程调用设有 `120s` 超时保护。
   - 子命令退出码非 `0` 时，MCP 响应标记 `isError: true` 并在末尾附带 `[exit code <N>]`；输出超过 `100 KiB` 时自动截断并给出完整日志临时文件路径。
 
 #### 5) `cnb_guide` — 内置平台与 CLI 知识检索
@@ -504,6 +505,7 @@ claude mcp add --transport stdio cnb -- cnb mcp
   - `repo`（`string`，可选）：按 `OWNER/REPO` 过滤仓库。
   - `status`（`string`，可选）：按状态过滤（`running`、`closed`、`all`）。
   - `cwd`（`string`，可选）：本地工作目录。
+  - `host`（`string`，可选）：显式指定目标 CNB 域名。
 - **行为与输出**：内部调用 `cnb ws list --json [--repo ...] [--status ...]`，返回开发机列表 JSON（含 `sn`、`slug`、`branch`、`status`、`ssh`、`create_time` 等字段）。
 
 #### 7) `cnb_ws_exec` — 在云端开发机远程执行命令
@@ -516,6 +518,7 @@ claude mcp add --transport stdio cnb -- cnb mcp
   - `sync`（`boolean`，可选）：为 `true` 时，执行前自动将本地工作区未提交修改增量同步到远端 `/workspace`（传 `--sync`）。
   - `auto_start`（`boolean`，可选）：为 `true` 时，若当前没有运行中的开发机则自动拉起一台并等待 SSH 就绪（传 `--auto-start`）。
   - `cwd`（`string`，可选）：本地 Git 仓库目录。
+  - `host`（`string`，可选）：显式指定目标 CNB 域名。
 - **行为与输出**：调用 `cnb ws exec [--repo ...] [--branch ...] [--sn ...] [--sync] [--auto-start] -- <command...>`，捕获远端 `stdout`/`stderr` 并透传远端退出码（非零退出码标记 `isError: true`，超 100 KiB 自动落盘截断）。关于云原生开发机的更多细节参见 [云原生开发机完整指南](./workspaces.md)。
 
 #### 8) `cnb_ws_sync` — 增量同步本地代码到云端开发机
@@ -525,6 +528,7 @@ claude mcp add --transport stdio cnb -- cnb mcp
   - `branch`（`string`，可选）：目标分支。
   - `sn`（`string`，可选）：显式指定目标开发机 `SN`。
   - `cwd`（`string`，可选）：本地代码仓库目录。
+  - `host`（`string`，可选）：显式指定目标 CNB 域名。
 - **行为与输出**：调用 `cnb ws sync [--repo ...] [--branch ...] [--sn ...]`，优先通过 `rsync` over SSH（自动遵循 `.gitignore` 并排除 `.git`），本机无 `rsync` 时自动降级为 `git ls-files | tar` 流式同步到远端 `/workspace`。
 
 ---

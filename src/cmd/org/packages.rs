@@ -176,7 +176,7 @@ async fn list(args: &PackagesListArgs, ctx: &Context) -> Result<()> {
         args.out.template.as_deref(),
         || {
             if packages.is_empty() {
-                ctx.out.line("no packages found");
+                ctx.out.note("no packages found");
                 return;
             }
             ctx.out.table(|t: &mut Table| {
@@ -289,7 +289,7 @@ async fn tags(args: &PackageTagsArgs, ctx: &Context) -> Result<()> {
         args.out.template.as_deref(),
         || {
             if tags.is_empty() {
-                ctx.out.line("no tags found");
+                ctx.out.note("no tags found");
                 return;
             }
             ctx.out.table(|t: &mut Table| {

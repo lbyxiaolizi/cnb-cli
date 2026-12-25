@@ -45,6 +45,7 @@ struct RecordedRequest {
     method: String,
     path: String,
     query: HashMap<String, String>,
+    query_pairs: Vec<(String, String)>,
     headers: HashMap<String, String>,
     body: String,
 }
@@ -209,7 +210,7 @@ async fn handle_connection(
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_uppercase();
     let raw_target = parts.next().unwrap_or("/");
-    let (path, query) = split_path_and_query(raw_target);
+    let (path, query, query_pairs) = split_path_and_query(raw_target);
 
     let mut headers = HashMap::new();
     loop {
@@ -244,6 +245,7 @@ async fn handle_connection(
         method,
         path,
         query,
+        query_pairs,
         headers,
         body: String::from_utf8_lossy(&body_bytes).into_owned(),
     };
@@ -294,18 +296,22 @@ async fn read_chunked_body(reader: &mut BufReader<TcpStream>) -> io::Result<Vec<
     Ok(out)
 }
 
-fn split_path_and_query(target: &str) -> (String, HashMap<String, String>) {
+fn split_path_and_query(target: &str) -> (String, HashMap<String, String>, Vec<(String, String)>) {
     let (raw_path, raw_query) = match target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (target, None),
     };
     let mut map = HashMap::new();
+    let mut pairs = Vec::new();
     if let Some(q) = raw_query {
         for (k, v) in form_urlencoded::parse(q.as_bytes()) {
-            map.insert(k.into_owned(), v.into_owned());
+            let key = k.into_owned();
+            let val = v.into_owned();
+            pairs.push((key.clone(), val.clone()));
+            map.insert(key, val);
         }
     }
-    (raw_path.to_string(), map)
+    (raw_path.to_string(), map, pairs)
 }
 
 fn is_later_page(req: &RecordedRequest) -> bool {
@@ -434,6 +440,145 @@ fn route_request(req: &RecordedRequest, server_addr: SocketAddr) -> MockResponse
             ]),
         ),
         ("GET", "/acme/rocket/-/issues/42/comments") => MockResponse::json(200, &json!([])),
+        ("GET", "/acme/rocket/-/pulls/42") => MockResponse::json(
+            200,
+            &json!({
+                "number": "42",
+                "title": "Fix positional json",
+                "state": "open",
+                "author": { "username": "octocat" },
+                "head": { "ref": "fix/json" },
+                "base": { "ref": "main" }
+            }),
+        ),
+        ("GET", "/acme.corp/rocket/-/pulls") => MockResponse::json(
+            200,
+            &json!([
+                {
+                    "number": "9",
+                    "title": "Dotted org PR",
+                    "state": "open"
+                }
+            ]),
+        ),
+        ("GET", "/acme/rocket/-/releases/tags/v0.1.0") => MockResponse::json(
+            200,
+            &json!({
+                "id": "rel-1",
+                "tag_name": "v0.1.0",
+                "name": "v0.1.0",
+                "assets": []
+            }),
+        ),
+        ("GET", "/acme/rocket/-/releases/tags/v9.9.9-evil") => MockResponse::json(
+            200,
+            &json!({
+                "id": "rel-evil",
+                "tag_name": "v9.9.9-evil",
+                "name": "Evil Release",
+                "assets": [
+                    {
+                        "id": "asset-evil",
+                        "name": "../../.ssh/authorized_keys",
+                        "size": 32
+                    }
+                ]
+            }),
+        ),
+        ("GET", "/acme/rocket/-/build/status/cnb-b64-502") => MockResponse::json(
+            200,
+            &json!({
+                "status": "error",
+                "pipelinesStatus": {
+                    "pipe-word": {
+                        "id": "pipe-word",
+                        "name": "word-pipe",
+                        "status": "error",
+                        "duration": 500,
+                        "stages": [
+                            { "id": "stage-w1", "name": "verify", "status": "error", "duration": 500 }
+                        ]
+                    },
+                    "pipe-multi-empty": {
+                        "id": "pipe-multi-empty",
+                        "name": "multi-empty",
+                        "status": "error",
+                        "duration": 1500,
+                        "stages": [
+                            { "id": "stage-e1", "name": "s1", "status": "error", "duration": 500 },
+                            { "id": "stage-e2", "name": "s2", "status": "error", "duration": 500 },
+                            { "id": "stage-e3", "name": "s3", "status": "error", "duration": 500 }
+                        ]
+                    }
+                }
+            }),
+        ),
+        ("GET", "/acme/rocket/-/build/logs/stage/cnb-b64-502/pipe-word/stage-w1")
+        | ("GET", "/acme/rocket/-/build/logs/stage/cnb-b64-502/pipe-multi-empty/stage-e1")
+        | ("GET", "/acme/rocket/-/build/logs/stage/cnb-b64-502/pipe-multi-empty/stage-e2")
+        | ("GET", "/acme/rocket/-/build/logs/stage/cnb-b64-502/pipe-multi-empty/stage-e3") => {
+            MockResponse::json(200, &json!({ "status": "error", "content": [] }))
+        }
+        ("GET", "/acme/rocket/-/build/runner/download/log/pipe-word") => {
+            MockResponse::json(200, &json!({ "data": "DEAD" }))
+        }
+        ("GET", "/acme/rocket/-/build/runner/download/log/pipe-multi-empty") => MockResponse::json(
+            200,
+            &json!({
+                "data": base64::engine::general_purpose::STANDARD.encode("single fallback body\n")
+            }),
+        ),
+        ("GET", "/acme/rocket/-/pulls/88/commit-statuses") => MockResponse::json(
+            200,
+            &json!({
+                "sha": "beadfeed8888",
+                "state": "error",
+                "statuses": [
+                    {
+                        "context": "cnb/pull_request/expired",
+                        "state": "error",
+                        "description": "expired logs",
+                        "target_url": "https://cnb.cool/acme/rocket/-/build/logs/cnb-gone-404"
+                    },
+                    {
+                        "context": "cnb/pull_request/fork-ci",
+                        "state": "error",
+                        "description": "fork failed",
+                        "target_url": "https://cnb.cool/forker/rocket/-/build/logs/cnb-fork-503"
+                    }
+                ]
+            }),
+        ),
+        ("GET", "/acme/rocket/-/build/status/cnb-gone-404") => {
+            MockResponse::json(404, &json!({ "errcode": 404, "errmsg": "build not found" }))
+        }
+        ("GET", "/forker/rocket/-/build/status/cnb-fork-503") => MockResponse::json(
+            200,
+            &json!({
+                "status": "error",
+                "pipelinesStatus": {
+                    "pipe-f": {
+                        "id": "pipe-f",
+                        "name": "fork-test",
+                        "status": "error",
+                        "duration": 700,
+                        "stages": [
+                            { "id": "stage-f", "name": "unit", "status": "error", "duration": 700 }
+                        ]
+                    }
+                }
+            }),
+        ),
+        ("GET", "/forker/rocket/-/build/logs/stage/cnb-fork-503/pipe-f/stage-f") => {
+            MockResponse::json(
+                200,
+                &json!({
+                    "status": "error",
+                    "duration": 700,
+                    "content": ["fork check failure detail"]
+                }),
+            )
+        }
 
         ("GET", "/acme/rocket/-/pulls/7/commit-statuses") => MockResponse::json(
             200,
@@ -2175,4 +2320,303 @@ async fn e2e_ci_diagnostics_api_raw_binary_and_token_efficient_output() {
     let issues_val: Value = serde_json::from_str(compact).unwrap();
     assert_eq!(issues_val.as_array().unwrap().len(), 2);
     assert!(issues_val[0].get("closed_at").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e2e_audit_remediation_regressions() {
+    let server = MockCnbServer::start().await;
+    let env = TestEnv::new();
+    env.seed_multihost_tokens();
+    let ep = server.base_url();
+
+    // C1: `cnb release download` blocks path-traversal asset names before downloading or writing outside `-D`
+    server.clear_requests().await;
+    let dl_dir = env.root.join("downloads").join("nested");
+    let dl_str = path_str(&dl_dir);
+    let evil_dl = env.run_raw(
+        &ep,
+        &[
+            "release",
+            "download",
+            "v9.9.9-evil",
+            "-D",
+            &dl_str,
+            "-R",
+            "acme/rocket",
+            "--yes",
+        ],
+    );
+    assert!(
+        !evil_dl.success(),
+        "expected path traversal asset rejection"
+    );
+    assert_eq!(evil_dl.code, Some(2));
+    assert!(!env.root.join(".ssh/authorized_keys").exists());
+    assert!(
+        !server
+            .requests()
+            .await
+            .iter()
+            .any(|r| r.path.contains("/releases/download/")),
+        "must reject malicious asset name before requesting asset bytes"
+    );
+
+    // C2 / H4: `cnb git-credential get` rejects `url=https://evil.com/...`, omitted `host`,
+    // and `localhost.evil.com`, while allowing `cnb.cool:443`
+    for bad_req in [
+        "url=https://evil.com/foo/bar.git\n\n",
+        "protocol=https\n\n",
+        "protocol=http\nhost=localhost.evil.com\n\n",
+    ] {
+        let cred_res = env.run_with_stdin(&ep, &["git-credential", "get"], bad_req, &[]);
+        assert!(
+            !cred_res.success(),
+            "expected git-credential rejection for:\n{bad_req}"
+        );
+        assert!(
+            !cred_res.stdout.contains("password="),
+            "git-credential leaked token on:\n{bad_req}\nstdout:\n{}",
+            cred_res.stdout
+        );
+    }
+    let port_443 = env.run_with_stdin(
+        &ep,
+        &["git-credential", "get"],
+        "protocol=https\nhost=cnb.cool:443\n\n",
+        &[],
+    );
+    assert!(port_443.success(), "stderr: {}", port_443.stderr);
+    assert!(port_443.stdout.contains("password=tok_cnb_primary"));
+
+    // C4 / H9: `CNB_FORMAT=json` preserves `auth token` and `browse -n` stdout;
+    // `CNB_FORMAT=tsv` and `CNB_FORMAT=table` render deterministically even in pipes
+    let tok_json_fmt = CmdResult::from_output(
+        &["auth", "token"],
+        env.cmd(&ep)
+            .env("CNB_FORMAT", "json")
+            .args(["auth", "token"])
+            .output()
+            .unwrap(),
+    );
+    assert!(tok_json_fmt.success());
+    assert_eq!(tok_json_fmt.stdout.trim(), "tok_cnb_primary");
+
+    let browse_json_fmt = CmdResult::from_output(
+        &["browse", "-n"],
+        env.cmd(&ep)
+            .env("CNB_FORMAT", "json")
+            .args(["browse", "-n"])
+            .output()
+            .unwrap(),
+    );
+    assert!(browse_json_fmt.success());
+    assert_eq!(
+        browse_json_fmt.stdout.trim(),
+        "https://cnb.cool/acme/rocket"
+    );
+
+    let forced_tsv = CmdResult::from_output(
+        &["issue", "list"],
+        env.cmd(&ep)
+            .env("CNB_FORMAT", "tsv")
+            .args(["issue", "list", "-R", "acme/rocket"])
+            .output()
+            .unwrap(),
+    );
+    assert!(forced_tsv.success(), "stderr: {}", forced_tsv.stderr);
+    assert!(forced_tsv.stdout.contains('\t'));
+    assert!(!forced_tsv.stdout.contains('┌'));
+
+    let forced_table = CmdResult::from_output(
+        &["issue", "list"],
+        env.cmd(&ep)
+            .env("CNB_FORMAT", "table")
+            .args(["issue", "list", "-R", "acme/rocket"])
+            .output()
+            .unwrap(),
+    );
+    assert!(forced_table.success(), "stderr: {}", forced_table.stderr);
+    assert!(
+        forced_table.stdout.contains('┌') && forced_table.stdout.contains('│'),
+        "expected UTF-8 table borders under CNB_FORMAT=table, got:\n{}",
+        forced_table.stdout
+    );
+
+    // H5: `--json` preserves positional arguments (`42`, `v0.1.0`, `cnb-1qa-123`, `/user`)
+    // while keeping `--json number,title` field projection working
+    let pr_pos_json = env
+        .run_ok(&ep, &["pr", "view", "--json", "42"])
+        .stdout_json();
+    assert_eq!(pr_pos_json["number"], json!("42"));
+    assert_eq!(pr_pos_json["title"], json!("Fix positional json"));
+
+    let pr_fields_json = env
+        .run_ok(&ep, &["pr", "view", "--json", "number,title", "42"])
+        .stdout_json();
+    assert_eq!(
+        pr_fields_json,
+        json!({ "number": "42", "title": "Fix positional json" })
+    );
+
+    let rel_pos_json = env
+        .run_ok(&ep, &["release", "view", "--json", "v0.1.0"])
+        .stdout_json();
+    assert_eq!(rel_pos_json["tag_name"], json!("v0.1.0"));
+
+    let run_pos_json = env
+        .run_ok(&ep, &["run", "view", "--json", "cnb-1qa-123"])
+        .stdout_json();
+    assert_eq!(run_pos_json["status"], json!("success"));
+
+    let api_pos_json = env.run_ok(&ep, &["api", "--json", "/user"]).stdout_json();
+    assert_eq!(api_pos_json["username"], json!("octocat"));
+
+    // H1: `cnb ws rebuild --dry-run` previews config without calling `POST /workspace/stop`
+    server.clear_requests().await;
+    let rebuild_dry = env.run_ok(
+        &ep,
+        &[
+            "ws",
+            "rebuild",
+            "cnb-ws-run-01",
+            "--cpus",
+            "8",
+            "--dry-run",
+            "-R",
+            "acme/rocket",
+        ],
+    );
+    assert!(
+        rebuild_dry.stdout.contains("cpus: 8") && rebuild_dry.stdout.contains("vscode"),
+        "expected dry-run workspace YAML preview, got:\n{}",
+        rebuild_dry.stdout
+    );
+    assert!(
+        server
+            .last_request("POST", "/workspace/stop")
+            .await
+            .is_none(),
+        "ws rebuild --dry-run must never stop a live workspace"
+    );
+
+    // H10-H13: Base64 collision safety ("DEAD"), single `(pipeline)` fallback (no Kx duplication),
+    // `/-/build/logs/<sn>` URL printing + round-trip, and `pr checks --log-failed` 404 + cross-repo resilience
+    let b64_logs = env
+        .run_ok(
+            &ep,
+            &[
+                "run",
+                "logs",
+                "cnb-b64-502",
+                "-R",
+                "acme/rocket",
+                "--failed",
+                "--json",
+            ],
+        )
+        .stdout_json();
+    let log_arr = b64_logs["stages"].as_array().expect("stages array");
+    assert_eq!(
+        log_arr.len(),
+        2,
+        "expected 1 entry for word-pipe + 1 deduplicated fallback for multi-empty, got: {b64_logs}"
+    );
+    let dead_entry = log_arr
+        .iter()
+        .find(|item| item["pipeline"] == "word-pipe")
+        .expect("word-pipe log");
+    assert_eq!(dead_entry["stage"], json!("(pipeline)"));
+    assert_eq!(dead_entry["log"], json!("DEAD\n"));
+    let dedup_count = log_arr
+        .iter()
+        .filter(|item| item["pipeline"] == "multi-empty")
+        .count();
+    assert_eq!(dedup_count, 1);
+
+    let run_view_human = env.run_ok(&ep, &["run", "view", "cnb-fail-501", "-R", "acme/rocket"]);
+    let canonical_log_url = "https://cnb.cool/acme/rocket/-/build/logs/cnb-fail-501";
+    assert!(
+        run_view_human.stdout.contains(canonical_log_url),
+        "expected canonical `/-/build/logs/` URL, got:\n{}",
+        run_view_human.stdout
+    );
+    let run_view_from_url = env
+        .run_ok(
+            &ep,
+            &[
+                "run",
+                "view",
+                canonical_log_url,
+                "-R",
+                "acme/rocket",
+                "--json",
+            ],
+        )
+        .stdout_json();
+    assert_eq!(run_view_from_url["sn"], json!("cnb-fail-501"));
+
+    let pr88_human = env.run_ok(
+        &ep,
+        &["pr", "checks", "88", "-R", "acme/rocket", "--log-failed"],
+    );
+    assert!(pr88_human.stdout.contains("cnb-gone-404"));
+    assert!(pr88_human.stdout.contains("fork check failure detail"));
+
+    let pr88_json = env
+        .run_ok(
+            &ep,
+            &[
+                "pr",
+                "checks",
+                "88",
+                "-R",
+                "acme/rocket",
+                "--log-failed",
+                "--json",
+            ],
+        )
+        .stdout_json();
+    assert_eq!(pr88_json["failed_runs"].as_array().unwrap().len(), 2);
+
+    // H7 / M3: `cnb api` preserves dotted owner, strips loopback URL host, preserves duplicate `-Q` keys,
+    // and leaves pre-existing `-o` file untouched on HTTP 404
+    let dotted_pr = env.run_ok(
+        &ep,
+        &["api", "acme.corp/rocket/-/pulls", "-q", ".[0].number"],
+    );
+    assert_eq!(dotted_pr.stdout.trim(), "9");
+
+    let full_loopback_url = format!("{ep}/user");
+    let loopback_api = env.run_ok(&ep, &["api", &full_loopback_url, "-q", ".username"]);
+    assert_eq!(loopback_api.stdout.trim(), "octocat");
+
+    server.clear_requests().await;
+    env.run_ok(
+        &ep,
+        &[
+            "api",
+            "/user",
+            "-Q",
+            "label=bug",
+            "-Q",
+            "label=security",
+            "-q",
+            ".username",
+        ],
+    );
+    let dup_req = server.last_request("GET", "/user").await.unwrap();
+    assert_eq!(
+        dup_req.query_pairs,
+        vec![
+            ("label".to_string(), "bug".to_string()),
+            ("label".to_string(), "security".to_string())
+        ]
+    );
+
+    let keep_file = env.root.join("keep.txt");
+    fs::write(&keep_file, "preserve-me").unwrap();
+    let keep_str = path_str(&keep_file);
+    let api_404 = env.run_raw(&ep, &["api", "/definitely-missing-404", "-o", &keep_str]);
+    assert!(!api_404.success());
+    assert_eq!(fs::read_to_string(&keep_file).unwrap(), "preserve-me");
 }

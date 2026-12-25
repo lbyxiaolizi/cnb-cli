@@ -166,8 +166,8 @@ pub struct ViewArgs {
     #[arg(long)]
     pub body: bool,
 
-    /// Print the web URL instead of the details
-    #[arg(long)]
+    /// Open the pull request in your web browser
+    #[arg(short = 'w', long)]
     pub web: bool,
 
     #[command(flatten)]

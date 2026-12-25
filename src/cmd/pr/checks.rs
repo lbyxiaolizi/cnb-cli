@@ -9,7 +9,18 @@ use crate::api::model::{
 use crate::cmd::{run, util};
 use crate::context::Context;
 use crate::error::{Error, Result};
+use crate::repo::RepoRef;
 use crate::{output, time};
+
+#[derive(Debug, Serialize)]
+struct FailedRunSummary {
+    #[serde(flatten)]
+    summary: run::RunSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
 
 #[derive(Debug, Serialize)]
 struct ChecksDiagnostic {
@@ -18,7 +29,7 @@ struct ChecksDiagnostic {
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<String>,
     statuses: Vec<StatusItem>,
-    failed_runs: Vec<run::RunSummary>,
+    failed_runs: Vec<FailedRunSummary>,
 }
 
 pub(super) async fn checks(args: &ChecksArgs, ctx: &Context) -> Result<()> {
@@ -70,35 +81,102 @@ pub(super) async fn checks(args: &ChecksArgs, ctx: &Context) -> Result<()> {
         });
     }
 
-    let mut failed_sns = Vec::new();
+    let mut failed_targets: Vec<(RepoRef, String)> = Vec::new();
     for s in &data.statuses {
-        if run::is_failed_status(s.state.as_deref())
-            && let Some(sn) = s.sn.as_deref()
-            && !failed_sns.iter().any(|existing: &String| existing == sn)
+        if !run::is_failed_status(s.state.as_deref()) {
+            continue;
+        }
+        let resolved = if let Some(url) = s
+            .target_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
         {
-            failed_sns.push(sn.to_string());
+            match run::extract_repo_and_sn_from_url(url, ctx.host()) {
+                Some((url_repo, sn)) => Some((url_repo.unwrap_or_else(|| repo.clone()), sn)),
+                None => {
+                    if let Some(foreign_sn) = s.sn.as_deref() {
+                        ctx.out.note(format!(
+                            "skipping failed check {foreign_sn}: target URL {url} is not on {}",
+                            ctx.host()
+                        ));
+                    }
+                    None
+                }
+            }
+        } else {
+            s.sn.as_deref()
+                .map(str::trim)
+                .filter(|sn| !sn.is_empty())
+                .map(|sn| (repo.clone(), sn.to_string()))
+        };
+
+        if let Some((target_repo, sn)) = resolved
+            && !failed_targets
+                .iter()
+                .any(|(r, existing)| r == &target_repo && existing == &sn)
+        {
+            failed_targets.push((target_repo, sn));
         }
     }
 
-    let mut failed_runs = Vec::with_capacity(failed_sns.len());
-    for sn in &failed_sns {
-        let status_path = ctx.repo_path(&repo, &format!("build/status/{sn}"));
-        let build_status: BuildStatus = ctx.client.get(&status_path, &[]).await?;
-        let mut summary = run::summarize(sn, &build_status);
-        summary.logs = run::collect_run_logs(
-            ctx,
-            &repo,
-            sn,
-            &summary,
-            &run::LogOptions {
-                failed_only: true,
-                tail: args.tail,
-                allow_fallback: true,
-                ..run::LogOptions::default()
-            },
-        )
-        .await?;
-        failed_runs.push(summary);
+    let mut failed_runs = Vec::with_capacity(failed_targets.len());
+    for (target_repo, sn) in &failed_targets {
+        let enc_sn = util::encode_segment(sn);
+        let status_path = ctx.repo_path(target_repo, &format!("build/status/{enc_sn}"));
+        let cross_repo = (target_repo != &repo).then(|| target_repo.slug());
+        match ctx.client.get::<BuildStatus>(&status_path, &[]).await {
+            Ok(build_status) => {
+                let mut summary = run::summarize(sn, &build_status);
+                match run::collect_run_logs(
+                    ctx,
+                    target_repo,
+                    sn,
+                    &summary,
+                    &run::LogOptions {
+                        failed_only: true,
+                        tail: args.tail,
+                        allow_fallback: true,
+                        ignore_missing_stages: true,
+                        ..run::LogOptions::default()
+                    },
+                )
+                .await
+                {
+                    Ok(logs) => {
+                        summary.logs = logs;
+                        failed_runs.push(FailedRunSummary {
+                            summary,
+                            repo: cross_repo,
+                            error: None,
+                        });
+                    }
+                    Err(err) => {
+                        ctx.out.note(format!(
+                            "warning: could not fetch failed stage logs for run {sn}: {err}"
+                        ));
+                        failed_runs.push(FailedRunSummary {
+                            summary,
+                            repo: cross_repo,
+                            error: Some(err.to_string()),
+                        });
+                    }
+                }
+            }
+            Err(err) => {
+                ctx.out.note(format!(
+                    "warning: could not fetch build status for run {sn}: {err}"
+                ));
+                failed_runs.push(FailedRunSummary {
+                    summary: run::RunSummary {
+                        sn: sn.clone(),
+                        ..Default::default()
+                    },
+                    repo: cross_repo,
+                    error: Some(err.to_string()),
+                });
+            }
+        }
     }
 
     let diagnostic = ChecksDiagnostic {
@@ -117,14 +195,22 @@ pub(super) async fn checks(args: &ChecksArgs, ctx: &Context) -> Result<()> {
             ctx.out.note("no failing checks with build SNs found");
             return;
         }
-        for summary in &diagnostic.failed_runs {
+        for entry in &diagnostic.failed_runs {
+            if entry.error.is_some()
+                && entry.summary.pipelines.is_empty()
+                && entry.summary.logs.is_empty()
+            {
+                continue;
+            }
             ctx.out.blank();
-            run::render_summary_tables(ctx, summary);
-            if summary.logs.is_empty() {
-                ctx.out
-                    .note(format!("no failed stage logs for run {}", summary.sn));
+            run::render_summary_tables(ctx, &entry.summary);
+            if entry.summary.logs.is_empty() {
+                if entry.error.is_none() {
+                    ctx.out
+                        .note(format!("no failed stage logs for run {}", entry.summary.sn));
+                }
             } else {
-                ctx.out.line(run::format_stage_logs(&summary.logs));
+                ctx.out.line(run::format_stage_logs(&entry.summary.logs));
             }
         }
     })
@@ -146,7 +232,14 @@ pub(super) async fn diff(args: &DiffArgs, ctx: &Context) -> Result<()> {
         });
     }
 
-    let compare_path = ctx.repo_path(&repo, &format!("git/compare/{base}...{head}"));
+    let compare_path = ctx.repo_path(
+        &repo,
+        &format!(
+            "git/compare/{}...{}",
+            util::encode_segment(base),
+            util::encode_segment(head)
+        ),
+    );
     let files: Vec<PullFile> = ctx.client.get::<Compare>(&compare_path, &[]).await?.files;
 
     if files.is_empty() {
@@ -264,5 +357,36 @@ mod tests {
         let empty: Statuses = serde_json::from_str("{}").unwrap();
         assert_eq!(empty.sha, None);
         assert!(empty.statuses.is_empty());
+    }
+
+    #[test]
+    fn failed_run_summary_flattens_cleanly_and_records_optional_error() {
+        let ok_entry = FailedRunSummary {
+            summary: run::RunSummary {
+                sn: "cnb-1qa-ok".into(),
+                status: Some("error".into()),
+                pipelines: Vec::new(),
+                logs: Vec::new(),
+            },
+            repo: None,
+            error: None,
+        };
+        let ok_json = serde_json::to_value(&ok_entry).unwrap();
+        assert_eq!(ok_json["sn"], "cnb-1qa-ok");
+        assert!(ok_json.get("repo").is_none());
+        assert!(ok_json.get("error").is_none());
+
+        let err_entry = FailedRunSummary {
+            summary: run::RunSummary {
+                sn: "cnb-1qa-404".into(),
+                ..Default::default()
+            },
+            repo: Some("fork/rocket".into()),
+            error: Some("HTTP 404 Not Found".into()),
+        };
+        let err_json = serde_json::to_value(&err_entry).unwrap();
+        assert_eq!(err_json["sn"], "cnb-1qa-404");
+        assert_eq!(err_json["repo"], "fork/rocket");
+        assert_eq!(err_json["error"], "HTTP 404 Not Found");
     }
 }

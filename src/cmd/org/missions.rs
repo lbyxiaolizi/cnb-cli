@@ -110,7 +110,7 @@ async fn list(args: &MissionsListArgs, ctx: &Context) -> Result<()> {
         args.out.template.as_deref(),
         || {
             if missions.is_empty() {
-                ctx.out.line("no missions found");
+                ctx.out.note("no missions found");
                 return;
             }
             ctx.out.table(|t: &mut Table| {

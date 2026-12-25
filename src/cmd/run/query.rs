@@ -151,13 +151,14 @@ pub(super) async fn view(args: &ViewArgs, ctx: &Context) -> Result<()> {
     let repo = ctx.repo_with_env(args.repo.as_deref()).await?;
     let sn = resolve_sn(args.sn.as_deref())?;
 
+    let enc_sn = util::encode_segment(&sn);
     if args.web {
-        let url = ctx.repo_url(&repo, &format!("build/logs/{sn}"));
+        let url = ctx.repo_url(&repo, &format!("-/build/logs/{enc_sn}"));
         ctx.print_url(&url);
         return util::open_browser(&ctx.cfg, &url);
     }
 
-    let path = ctx.repo_path(&repo, &format!("build/status/{sn}"));
+    let path = ctx.repo_path(&repo, &format!("build/status/{enc_sn}"));
     let status: BuildStatus = ctx.client.get(&path, &[]).await?;
     let mut summary = summarize(&sn, &status);
     let want_logs = args.log || args.log_failed;
@@ -176,7 +177,7 @@ pub(super) async fn view(args: &ViewArgs, ctx: &Context) -> Result<()> {
         )
         .await?;
     }
-    let url = ctx.repo_url(&repo, &format!("build/logs/{sn}"));
+    let url = ctx.repo_url(&repo, &format!("-/build/logs/{enc_sn}"));
 
     emit_value(ctx, &summary, &args.out, || {
         render_summary_tables(ctx, &summary);

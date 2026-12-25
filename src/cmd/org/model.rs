@@ -8,31 +8,52 @@ use crate::cmd::util;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Registry {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub registry_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pkg_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub used_size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub visibility_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub access: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_push_time: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mission {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub visibility_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub access: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
 
@@ -51,65 +72,95 @@ pub struct CreateMissionRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CreatedMission {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MemberAccessLevel {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub access_level: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AccessLevelUnion {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub access_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub inherit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub read_privilege: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub write_privilege: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QuotaItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub free: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VolumeQuota {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ci_in_sec: Option<QuotaItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ci_gpu_in_sec: Option<QuotaItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dev_in_sec: Option<QuotaItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dev_gpu_in_sec: Option<QuotaItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub git_in_byte: Option<QuotaItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub object_in_byte: Option<QuotaItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub credit_in_milli: Option<QuotaItem>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VolumeUsed {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ci_in_sec: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ci_gpu_in_sec: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dev_in_sec: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dev_gpu_in_sec: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub git_in_byte: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub object_in_byte: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub credit_in_milli: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RepoVolume {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resource_type: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_deleted: Option<bool>,
 }
 
@@ -206,7 +257,9 @@ where
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InheritMembers {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub inherit_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<i64>,
     pub users: Vec<InheritMember>,
 }
@@ -214,9 +267,13 @@ pub struct InheritMembers {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InheritMember {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub access_level: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     #[serde(skip)]
     pub inherit_path: Option<String>,
@@ -239,7 +296,9 @@ pub fn flatten_inherited(groups: Vec<InheritMembers>) -> Vec<InheritMember> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StarUsers {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub my_follow_count: Option<i64>,
     pub users: Vec<StarUser>,
 }
@@ -247,12 +306,19 @@ pub struct StarUsers {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StarUser {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_follow: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stared_at: Option<String>,
 }
 
@@ -297,20 +363,35 @@ impl UpdateGroupRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Artifact {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub desc: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub recent_pull_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tag_total: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_push_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub package_type: Option<String>,
 }
 
@@ -337,17 +418,29 @@ impl Artifact {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PackageDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub docker: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dockermodel: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub helm: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub npm: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub maven: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ohpm: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pypi: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nuget: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub composer: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub conan: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cargo: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub generic: Option<Artifact>,
 }
 
@@ -394,6 +487,7 @@ impl PackageDetail {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PackageTags {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
     pub docker: Vec<Artifact>,
     pub dockermodel: Vec<Artifact>,

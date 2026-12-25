@@ -1,0 +1,8 @@
+/target
+/.git
+/.devenv*
+/result*
+/docs
+/dist/*
+!/dist/docker
+!/dist/docker/cnb

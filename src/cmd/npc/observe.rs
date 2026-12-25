@@ -30,18 +30,31 @@ struct NpcObservabilityPage<T> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NpcPrRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub iid: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub npc_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub npc_slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub npc_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub npc_avatar: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub visibility: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub create_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub update_time: Option<String>,
 }
 
@@ -55,19 +68,31 @@ impl NpcPrRow {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NpcCommitRow {
-    #[serde(rename = "ref")]
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     pub ref_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub before_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commits_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub npc_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub npc_slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub npc_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub npc_avatar: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub visibility: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub create_time: Option<String>,
 }
 
@@ -81,25 +106,45 @@ impl NpcCommitRow {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NpcActionRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub iid: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub npc_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub npc_slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub npc_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub npc_avatar: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_npc_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger_user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger_username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger_user_is_npc: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub work_mode: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ignore_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ignore_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dispatch_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub visibility: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub create_time: Option<String>,
 }
 
@@ -131,13 +176,21 @@ impl NpcActionRow {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NpcSearchHit {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slogan: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub built_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request_created_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request_merged_count: Option<i64>,
 }
 

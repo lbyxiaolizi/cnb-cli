@@ -274,7 +274,8 @@ pub async fn run_view(args: &ViewArgs, ctx: &Context) -> Result<()> {
     )
     .await?;
 
-    let detail_path = ctx.repo_path(&repo_ref, &format!("workspace/detail/{sn}"));
+    let enc_sn = util::encode_segment(&sn);
+    let detail_path = ctx.repo_path(&repo_ref, &format!("workspace/detail/{enc_sn}"));
     let detail = ctx
         .client
         .get::<WorkspaceDetailResult>(&detail_path, &[])
@@ -287,7 +288,7 @@ pub async fn run_view(args: &ViewArgs, ctx: &Context) -> Result<()> {
             .as_ref()
             .and_then(|d| d.jump_url.as_deref().or(d.webide.as_deref()))
             .map(ToOwned::to_owned)
-            .unwrap_or_else(|| ctx.repo_url(&repo_ref, &format!("build/logs/{sn}")));
+            .unwrap_or_else(|| ctx.repo_url(&repo_ref, &format!("-/build/logs/{enc_sn}")));
         ctx.print_url(&url);
         return util::open_browser(&ctx.cfg, &url);
     }
@@ -470,29 +471,39 @@ pub async fn run_delete(args: &DeleteArgs, ctx: &Context) -> Result<()> {
 
     let slug_filter = resolve_slug_filter(ctx, args.repo.as_deref()).await?;
 
-    let records = super::fetch_workspaces(
+    let records = super::fetch_workspaces_full(
         ctx,
-        slug_filter.as_deref(),
-        args.branch.as_deref(),
-        None,
-        Some(100),
+        ListQuery {
+            slug: slug_filter.as_deref(),
+            branch: args.branch.as_deref(),
+            status: None,
+            start: None,
+            end: None,
+            limit: None,
+            paginate_all: true,
+        },
     )
-    .await
-    .unwrap_or_default();
+    .await?;
     let matched = records.iter().find(|w| {
         (explicit_sn.is_some() && w.sn.as_deref() == explicit_sn)
             || (explicit_sn.is_some() && w.pipeline_id.as_deref() == explicit_sn)
             || (explicit_pid.is_some() && w.pipeline_id.as_deref() == explicit_pid)
     });
 
+    let target_label = util::dash(explicit_sn.or(explicit_pid));
     if let Some(info) = matched {
         check_delete_safety(info, args.force)?;
         if let (true, true, Some(sn)) = (info.is_running(), args.force, info.primary_sn()) {
             let _ = super::stop_workspace_by_sn(ctx, sn).await;
         }
+    } else if !args.force && !io::stdin().is_terminal() {
+        return Err(Error::Usage {
+            message: format!(
+                "workspace `{target_label}` was not found in workspace history, so backup state could not be verified; pass `--force` to delete anyway"
+            ),
+        });
     }
 
-    let target_label = util::dash(explicit_sn.or(explicit_pid));
     if !args.force && io::stdin().is_terminal() {
         util::confirm_destructive(
             false,
@@ -546,7 +557,9 @@ async fn delete_closed_batch(args: &DeleteArgs, ctx: &Context) -> Result<()> {
     .await?;
 
     let now = time::now_secs();
-    let min_age_secs = args.days.map(|d| (d as i64) * 86_400);
+    let min_age_secs = args
+        .days
+        .map(|d| i64::try_from(d).unwrap_or(i64::MAX).saturating_mul(86_400));
 
     let mut eligible: Vec<WorkspaceInfo> = Vec::new();
     let mut skipped_backups = 0usize;
@@ -578,6 +591,7 @@ async fn delete_closed_batch(args: &DeleteArgs, ctx: &Context) -> Result<()> {
     if eligible.is_empty() {
         let out_val = serde_json::json!({
             "deleted": Vec::<String>::new(),
+            "count": 0,
             "skipped_backups": skipped_backups,
         });
         return util::emit(
@@ -613,9 +627,18 @@ async fn delete_closed_batch(args: &DeleteArgs, ctx: &Context) -> Result<()> {
             },
         };
         let res: WorkspaceDeleteResult = ctx.client.post("/workspace/delete", &req).await?;
-        if res.code.unwrap_or(0) == 0 {
-            deleted_sns.push(util::dash_owned(item.primary_sn()));
+        let label = util::dash_owned(item.primary_sn());
+        if res.code.unwrap_or(0) != 0 {
+            return Err(Error::Api {
+                status: 200,
+                code: res.code,
+                message: res
+                    .message
+                    .unwrap_or_else(|| format!("failed to delete workspace {label}")),
+                url: None,
+            });
         }
+        deleted_sns.push(label);
     }
 
     let summary = serde_json::json!({

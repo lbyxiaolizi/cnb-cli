@@ -178,7 +178,16 @@ pub async fn run_create(args: &CreateArgs, ctx: &Context) -> Result<()> {
     )
     .await?;
 
-    if args.wait || args.ssh || args.ide.is_some() {
+    let effective_ide = workspace::non_empty(args.ide.as_deref())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            workspace::non_empty(args.profile.as_deref())
+                .and_then(|name| ctx.cfg.profiles.get(name))
+                .and_then(|p| workspace::non_empty(p.ide.as_deref()))
+                .map(ToOwned::to_owned)
+        });
+
+    if args.wait || args.ssh || effective_ide.is_some() {
         let sn = resolve_launched_sn(ctx, &repo_ref, Some(&branch), launched.sn.as_deref()).await?;
         let detail =
             super::wait_for_workspace_ready(ctx, &repo_ref, &sn, args.timeout, args.ssh).await?;
@@ -191,7 +200,7 @@ pub async fn run_create(args: &CreateArgs, ctx: &Context) -> Result<()> {
         if args.ssh {
             return connect::ssh_into_detail(ctx, &repo_ref, &sn, &detail, &[]).await;
         }
-        if let Some(ide) = args.ide.as_deref() {
+        if let Some(ide) = effective_ide.as_deref() {
             return connect::open_ide_detail(
                 ctx,
                 &detail,
@@ -239,6 +248,10 @@ pub async fn run_create(args: &CreateArgs, ctx: &Context) -> Result<()> {
 
 /// Entrypoint for `cnb workspace rebuild` (`stop` then `create`).
 pub async fn run_rebuild(args: &RebuildArgs, ctx: &Context) -> Result<()> {
+    if args.create.dry_run {
+        return run_create(&args.create, ctx).await;
+    }
+
     let repo_ref = ctx.repo_with_env(args.create.repo.as_deref()).await?;
     let use_local_branch = args.create.repo.is_none() && ctx.repo_override.is_none();
     let target_branch = resolve_launch_branch(
@@ -373,17 +386,25 @@ pub(super) async fn launch_workspace(
         });
     }
 
+    let (target_branch, target_tag, target_sha) = resolve_custom_build_target(&branch_str, git_ref);
+    let effective_ref_label = target_tag
+        .as_deref()
+        .or(target_branch.as_deref())
+        .or(target_sha.as_deref())
+        .unwrap_or(&branch_str)
+        .to_string();
+
     let spec = image::resolve_launch_spec(&ctx.cfg, overrides, Some(repo_ref))?;
-    let detected = image::detect_repo_env(ctx, repo_ref, Some(&branch_str)).await;
+    let detected = image::detect_repo_env(ctx, repo_ref, Some(&effective_ref_label)).await;
     let config_yaml = image::generate_workspace_cnb_yml(
         &spec,
         &detected,
         ctx.host(),
         repo_ref,
-        Some(&branch_str),
+        Some(&effective_ref_label),
     )?;
 
-    let mut title_parts = vec![format!("Cloud workspace ({branch_str})")];
+    let mut title_parts = vec![format!("Cloud workspace ({effective_ref_label})")];
     if let Some(c) = spec.cpus {
         title_parts.push(format!("{c}c"));
     }
@@ -395,13 +416,13 @@ pub(super) async fn launch_workspace(
     }
 
     let req = StartBuildReq {
-        branch: Some(branch_str.clone()),
+        branch: target_branch,
         config: Some(config_yaml),
         env: spec.env.clone(),
         event: WS_API_TRIGGER_EVENT.into(),
-        sha: None,
+        sha: target_sha,
         sync: None,
-        tag: None,
+        tag: target_tag,
         title: Some(title_parts.join(" · ")),
     };
     let path = ctx.repo_path(repo_ref, "build/start");
@@ -422,20 +443,43 @@ pub(super) async fn launch_workspace(
         .build_log_url
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
-            sn.as_deref()
-                .map(|s| ctx.repo_url(repo_ref, &format!("build/logs/{s}")))
+            sn.as_deref().map(|s| {
+                ctx.repo_url(
+                    repo_ref,
+                    &format!("-/build/logs/{}", util::encode_segment(s)),
+                )
+            })
         });
 
     Ok(WorkspaceCreateOutput {
         sn,
         repo: repo_ref.slug(),
-        branch: branch_str,
+        branch: effective_ref_label,
         mode: "custom_pipeline".into(),
         url: log_url.clone(),
         build_log_url: log_url,
         message: res.message.filter(|s| !s.trim().is_empty()),
         detail: None,
     })
+}
+
+fn resolve_custom_build_target(
+    branch_str: &str,
+    git_ref: Option<&str>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let Some(raw) = workspace::non_empty(git_ref) else {
+        return (Some(branch_str.to_string()), None, None);
+    };
+    if let Some(tag) = raw.strip_prefix("refs/tags/").filter(|t| !t.is_empty()) {
+        return (None, Some(tag.to_string()), None);
+    }
+    if let Some(branch) = raw.strip_prefix("refs/heads/").filter(|b| !b.is_empty()) {
+        return (Some(branch.to_string()), None, None);
+    }
+    if raw.len() == 40 && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return (Some(branch_str.to_string()), None, Some(raw.to_string()));
+    }
+    (Some(raw.to_string()), None, None)
 }
 
 pub(super) async fn resolve_launched_sn(
@@ -463,4 +507,30 @@ pub(super) async fn resolve_launched_sn(
         what: "workspace/start".into(),
         message: "server did not return a workspace `sn` and no running workspace matched".into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_build_target_maps_tags_heads_and_commit_shas() {
+        assert_eq!(
+            resolve_custom_build_target("main", None),
+            (Some("main".into()), None, None)
+        );
+        assert_eq!(
+            resolve_custom_build_target("main", Some("refs/tags/v0.1.0")),
+            (None, Some("v0.1.0".into()), None)
+        );
+        assert_eq!(
+            resolve_custom_build_target("main", Some("refs/heads/feat/cuda")),
+            (Some("feat/cuda".into()), None, None)
+        );
+        let sha = "259935ab79304fa644920c208fecc4c973dca5ac";
+        assert_eq!(
+            resolve_custom_build_target("main", Some(sha)),
+            (Some("main".into()), None, Some(sha.into()))
+        );
+    }
 }

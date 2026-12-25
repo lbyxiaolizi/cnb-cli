@@ -42,14 +42,21 @@ impl Shell {
 }
 
 pub fn run(args: &CompletionArgs) -> Result<()> {
+    use std::io::Write;
+
     let mut cmd = cli::build();
     let name = cmd.get_name().to_string();
-    let mut out = io::stdout();
     // clap_complete only exposes `generate`, which emits descriptions when present; `--descriptions` stays for gh compatibility
     let _ = args.descriptions;
-    clap_complete::generate(args.shell.to_clap(), &mut cmd, &name, &mut out);
-
-    Ok(())
+    let mut buf = Vec::new();
+    clap_complete::generate(args.shell.to_clap(), &mut cmd, &name, &mut buf);
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    match out.write_all(&buf).and_then(|()| out.flush()) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(err) => Err(err.into()),
+    }
 }
 
 #[cfg(test)]

@@ -35,14 +35,15 @@
 
 #### 1）完整 JSON 输出（不带字段参数）
 
-直接传入裸 `--json` 会将 API 返回的模型序列化为 JSON（省略值为 `null` 的可选字段；TTY 下格式化缩进，非 TTY 下输出紧凑单行 JSON）。参数解析器将 `--json [<FIELDS>]` 限定为最多消费 `1` 个逗号分隔参数（`num_args = 0..=1`），因此传入 `--json number,title 42` 时不会吞噬后续的位置参数 `42`（若使用裸 `--json`，请置于位置参数之后、其他 `-` 选项之前，或用 `--` 分隔）。也可通过环境变量 `CNB_FORMAT=json` 或 `~/.cnb/config.yml` 中的 `format: json` 将默认输出切换为 JSON：
+直接传入裸 `--json` 会将 API 返回的模型序列化为 JSON（省略值为 `null` 的可选字段；TTY 下格式化缩进，非 TTY 下输出紧凑单行 JSON）。`cnb` 会智能区分 `--json` 后的字段列表与位置参数，因此裸 `--json`、等号语法 `--json=number,title` 以及空格语法 `--json number,title` 均可与位置参数自由组合而不会误吞位置参数。也可通过环境变量 `CNB_FORMAT=json`（或 `tsv` / `table` / `auto`）与 `~/.cnb/config.yml` 中的 `format: json` 切换默认输出格式：
 
 ```bash
-# 输出完整 JSON（推荐将裸 --json 放在位置参数之后，或紧跟其他选项）
+# 输出完整 JSON（裸 --json 放在位置参数前后均可）
 cnb pr view 42 --json
-cnb pr view --json -R my-org/my-repo 42
+cnb pr view --json 42
 
-# 带逗号分隔字段列表时，仅消费 1 个字段参数，后续位置参数 42 正常解析为 PR 编号
+# 指定字段列表（支持 --json=a,b 或 --json a,b，后续位置参数 42 正常解析为 PR 编号）
+cnb pr view --json=number,title 42
 cnb pr view --json number,title 42
 ```
 
@@ -118,10 +119,10 @@ LATEST_TAG=$(cnb release latest -q '.tag_name')
 cnb pr list -q '.[] | select(.is_wip != true) | "\(.number)\t\(.author.username)\t\(.title)"'
 
 # 3. 统计当前运行中的云原生开发机数量
-cnb ws list --status running -q '.list | length'
+cnb ws list --status running -q 'length'
 
 # 4. 查找当前仓库 main 分支正在运行的开发机 SN
-cnb ws list -q '.list[] | select(.status == "running" and .branch == "main") | .sn'
+cnb ws list -q '.[] | select(.status == "running" and .branch == "main") | .sn'
 
 # 5. 在 cnb api 中结合 -Q（查询参数）与 -q（响应过滤）
 cnb api /user/issues -Q state=open -Q page_size=50 -q '.[].title'

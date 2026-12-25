@@ -288,10 +288,12 @@ async fn exists(ctx: &Context, path: &str) -> Result<bool> {
 
 fn finish(ctx: &Context, repo: &RepoRef, suffix: &str, no_browser: bool) -> Result<()> {
     let url = ctx.repo_url(repo, suffix);
-    if !no_browser {
+    if no_browser {
+        println!("{url}");
+    } else {
         util::open_browser(&ctx.cfg, &url)?;
+        ctx.print_url(&url);
     }
-    ctx.print_url(&url);
 
     Ok(())
 }

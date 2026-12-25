@@ -53,7 +53,7 @@
 * **所需令牌权限**：
   * 查询开发机列表、停止、删除（`/workspace/*`）：`account-engage:r` / `account-engage:rw`
   * 启动环境与查看流水线状态（`/{repo}/-/workspace/start`、`/{repo}/-/build/*`）：`repo-cnb-trigger:r` / `repo-cnb-trigger:rw`
-  * 获取 SSH 与 15+ IDE 连接串（`/{repo}/-/workspace/detail/{sn}`）：`repo-cnb-detail:r`
+  * 获取 SSH 与 16 种 IDE 连接串（`/{repo}/-/workspace/detail/{sn}`）：`repo-cnb-detail:r`
   * 可随时运行 `cnb auth status` 检查当前令牌是否具备完整 Workspace 权限（详见 [认证与配置指南](./auth-and-config.md)）。
 
 ### 1.2 双轨启动路径（标准启动 vs 动态内联流水线）

@@ -91,7 +91,7 @@ pub(super) async fn rerun(args: &RerunArgs, ctx: &Context) -> Result<()> {
     let sn = util::dash(result.sn.as_deref());
     let url = match result.build_log_url.as_deref() {
         Some(u) if !u.trim().is_empty() => u.trim().to_string(),
-        _ => ctx.repo_url(&repo, &format!("build/logs/{sn}")),
+        _ => ctx.repo_url(&repo, &format!("-/build/logs/{}", util::encode_segment(sn))),
     };
     let target = describe_target(&body);
     emit_value(ctx, &result, &args.out, || {
@@ -106,7 +106,7 @@ pub(super) async fn rerun(args: &RerunArgs, ctx: &Context) -> Result<()> {
 pub(super) async fn cancel(args: &CancelArgs, ctx: &Context) -> Result<()> {
     let repo = ctx.repo_with_env(args.repo.as_deref()).await?;
     let sn = resolve_sn(args.sn.as_deref())?;
-    let path = ctx.repo_path(&repo, &format!("build/stop/{sn}"));
+    let path = ctx.repo_path(&repo, &format!("build/stop/{}", util::encode_segment(&sn)));
     let result: StartBuild = ctx.client.post_empty(&path).await?;
     if result.success == Some(false) {
         return Err(Error::Api {
@@ -128,7 +128,7 @@ pub(super) async fn delete(args: &DeleteArgs, ctx: &Context) -> Result<()> {
     let repo = ctx.repo_with_env(args.repo.as_deref()).await?;
     let sn = resolve_sn(args.sn.as_deref())?;
     util::confirm_destructive(args.yes, &format!("delete the log of run {sn} in {repo}?"))?;
-    let path = ctx.repo_path(&repo, &format!("build/logs/{sn}"));
+    let path = ctx.repo_path(&repo, &format!("build/logs/{}", util::encode_segment(&sn)));
     ctx.client.delete_empty(&path).await?;
     let value = serde_json::json!({ "sn": sn, "deleted": true });
     emit_value(ctx, &value, &args.out, || {

@@ -37,6 +37,6 @@ branch:
 
   - buttons:
       - name: "全平台打包预演 (Dry-Run)"
-        description: "并行验证 Linux (amd64/arm64 musl) 与 Windows 交叉打包及 SHA-256 校验，不发布制品"
+        description: "并行验证 Linux (amd64/arm64 musl)、macOS (arm64/x86_64) 与 Windows 交叉打包及 SHA-256 校验，不发布制品"
         event: web_trigger_package_check
         groupName: "构建验证"

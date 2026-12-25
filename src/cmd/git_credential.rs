@@ -8,6 +8,7 @@ use std::env;
 use std::io::{self, Read, Write};
 
 use clap::{Args, Subcommand};
+use url::Url;
 
 use crate::auth::Auth;
 use crate::config::{self, Config};
@@ -45,6 +46,7 @@ pub struct CredentialRequest {
 impl CredentialRequest {
     pub fn parse(input: &str) -> Self {
         let mut req = Self::default();
+        let mut raw_url: Option<String> = None;
         for line in input.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -56,7 +58,31 @@ impl CredentialRequest {
                 "path" => req.path = Some(value),
                 "username" => req.username = Some(value),
                 "password" => req.password = Some(value),
+                "url" => raw_url = Some(value),
                 _ => {}
+            }
+        }
+
+        if let Some(url_str) = raw_url.as_deref().map(str::trim).filter(|u| !u.is_empty())
+            && let Ok(parsed) = Url::parse(url_str)
+        {
+            if req.protocol.is_none() && !parsed.scheme().is_empty() {
+                req.protocol = Some(parsed.scheme().to_string());
+            }
+            if req.host.is_none()
+                && let Some(host) = parsed.host_str()
+            {
+                let host_with_port = match parsed.port() {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host.to_string(),
+                };
+                req.host = Some(host_with_port);
+            }
+            if req.path.is_none() {
+                let p = parsed.path().trim_start_matches('/');
+                if !p.is_empty() {
+                    req.path = Some(p.to_string());
+                }
             }
         }
 
@@ -112,13 +138,23 @@ async fn get() -> Result<()> {
         })?;
     let request = CredentialRequest::parse(&input);
 
-    // Allow plain HTTP only for localhost test servers
-    if let Some(protocol) = &request.protocol {
-        let is_local_http = protocol == "http"
-            && request
-                .host
-                .as_deref()
-                .is_some_and(|h| h.starts_with("127.0.0.1") || h.starts_with("localhost"));
+    let raw_host = request
+        .host
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| Error::Auth {
+            message: "refusing to supply CNB credentials without a target host".into(),
+        })?;
+
+    // Allow plain HTTP only for exact loopback test servers
+    if let Some(protocol) = request
+        .protocol
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        let is_local_http = protocol == "http" && config::is_loopback_host(raw_host);
         if protocol != "https" && !is_local_http {
             return Err(Error::Usage {
                 message: format!("unsupported protocol \"{protocol}\": CNB requires https"),
@@ -130,30 +166,22 @@ async fn get() -> Result<()> {
     let authed_hosts = config::known_authenticated_hosts().unwrap_or_default();
     let api_ep = env::var("CNB_API_ENDPOINT").ok();
 
-    if let Some(raw_host) = request
-        .host
-        .as_deref()
-        .map(str::trim)
-        .filter(|h| !h.is_empty())
-    {
-        if !is_allowed_cnb_host(raw_host, &cfg.host, &authed_hosts, api_ep.as_deref()) {
-            return Err(Error::Auth {
-                message: format!(
-                    "refusing to supply CNB credentials to unrecognized host \"{raw_host}\" (run `cnb auth login --hostname {raw_host}` first)"
-                ),
-            });
-        }
-        cfg.host = config::normalize_host(raw_host);
+    if !is_allowed_cnb_host(raw_host, &cfg.host, &authed_hosts, api_ep.as_deref()) {
+        return Err(Error::Auth {
+            message: format!(
+                "refusing to supply CNB credentials to unrecognized host \"{raw_host}\" (run `cnb auth login --hostname {raw_host}` first)"
+            ),
+        });
     }
+    cfg.host = config::normalize_host(raw_host);
 
-    let out_protocol = request.protocol.as_deref().unwrap_or("https");
-    let out_host = request
-        .host
+    let out_protocol = request
+        .protocol
         .as_deref()
         .map(str::trim)
-        .filter(|h| !h.is_empty())
-        .unwrap_or(cfg.host.as_str())
-        .to_string();
+        .filter(|p| !p.is_empty())
+        .unwrap_or("https");
+    let out_host = raw_host.to_string();
 
     let auth = Auth::new(cfg, false);
     let resolved = auth.resolve_fresh().await?;
@@ -191,13 +219,32 @@ mod tests {
 
         let partial = CredentialRequest::parse("\nfoo=bar\nprotocol=https\n");
         assert_eq!(partial.protocol.as_deref(), Some("https"));
+        assert_eq!(partial.host, None);
         assert_eq!(partial.password, None);
+
+        let from_evil_url = CredentialRequest::parse("url=https://evil.com/foo/bar.git\n\n");
+        assert_eq!(from_evil_url.protocol.as_deref(), Some("https"));
+        assert_eq!(from_evil_url.host.as_deref(), Some("evil.com"));
+        assert_eq!(from_evil_url.path.as_deref(), Some("foo/bar.git"));
+
+        let from_port_url =
+            CredentialRequest::parse("url=https://cnb.corp.internal:8443/org/repo.git\n\n");
+        assert_eq!(
+            from_port_url.host.as_deref(),
+            Some("cnb.corp.internal:8443")
+        );
     }
 
     #[test]
     fn host_allowlist_blocks_third_party_token_leakage() {
         let authed = vec!["cnb.corp.internal:8443".to_string()];
         assert!(is_allowed_cnb_host("cnb.cool", "cnb.cool", &authed, None));
+        assert!(is_allowed_cnb_host(
+            "cnb.cool:443",
+            "cnb.cool",
+            &authed,
+            None
+        ));
         assert!(is_allowed_cnb_host(
             "api.cnb.cool",
             "cnb.cool",
@@ -217,6 +264,20 @@ mod tests {
             Some("https://api.staging.cnb.local")
         ));
 
+        let evil_url_req = CredentialRequest::parse("url=https://evil.com/foo/bar.git\n\n");
+        assert!(!is_allowed_cnb_host(
+            evil_url_req.host.as_deref().unwrap(),
+            "cnb.cool",
+            &authed,
+            None
+        ));
+        assert!(!is_allowed_cnb_host(
+            "localhost.evil.com",
+            "cnb.cool",
+            &authed,
+            None
+        ));
+        assert!(!config::is_loopback_host("localhost.evil.com"));
         assert!(!is_allowed_cnb_host(
             "github.com",
             "cnb.cool",

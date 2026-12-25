@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | [项目总览（`../README.md`）](../README.md) | 所有用户 | 安装方式、5 分钟快速上手、20 个顶层命令速查表与高频示例 |
 | **本文档（`./README.md`）** | 所有用户 | 阅读路线图、CNB 平台核心概念对照、与官方 `@cnbcool/cnb-cli` 共存机制、常见故障排查 FAQ |
-| [认证、凭据安全与配置管理（`./auth-and-config.md`）](./auth-and-config.md) | 初次使用者、企业/私有化运维 | `cnb auth` 全子命令、三级 Token 优先级、`~/.cnb/token` 多域名结构、`cnb git-credential` 域名白名单安全模型、`config.yml` 与 16 个环境变量 |
+| [认证、凭据安全与配置管理（`./auth-and-config.md`）](./auth-and-config.md) | 初次使用者、企业/私有化运维 | `cnb auth` 全子命令、三级 Token 优先级、`~/.cnb/token` 多域名结构、`cnb git-credential` 域名白名单安全模型、`config.yml` 与 18 个环境变量 |
 | [云原生开发机与四层镜像复用（`./workspaces.md`）](./workspaces.md) | 日常研发、重算力/GPU 用户 | `cnb workspace`（`ws`/`cs`/`dev`）生命周期、免改 `.cnb.yml` 动态 64 核/ARM64/L40 GPU 算力、四层 Docker 镜像复用、SSH/Exec/Sync/CP、16 种 IDE 唤起与端口转发/预览 |
 | [核心命令全量参考手册（`./commands-reference.md`）](./commands-reference.md) | 日常研发、仓库管理员 | 全局选项与仓库自动推断，以及 `status`、`repo`、`pr`/`co`、`issue`/`label`、`release`、`run`、`org`、`user`、`search`、`browse`、`api`、`completion` 的精确参数与实战命令 |
 | [AI 助手、NPC 智能体与原生 MCP Server（`./ai-npc-and-mcp.md`）](./ai-npc-and-mcp.md) | AI 辅助编程用户、Agent 开发者 | `cnb npc` 数字员工触发与观测、`cnb ai` 知识库 RAG 对话与流水线 Token 审计、零 Node 原生 `cnb mcp` 8 工具协议与主流 AI IDE 配置 |
@@ -46,7 +46,7 @@
 | **`OWNER/REPO`（仓库路径 Slug）** | 仓库唯一路径（支持多级子组织路径，如 `acme/team/service`）。CNB 的 HTTPS Git 地址无需强制携带 `.git` 后缀（`https://cnb.cool/owner/repo` 与 `https://cnb.cool/owner/repo.git` 均合法）。全局 `-R / --repo` 同时支持传入 `OWNER/REPO` 或完整 `https://...` URL。 |
 | **`/-/pulls/{n}`（合并请求 PR）** | CNB Web 界面称作“合并请求”，底层 OpenAPI 与 URL 路径统一为 `/{repo}/-/pulls/{number}`（Issue 为 `/-/issues/{number}`）。`cnb-cli` 沿用开发者最顺手的 `cnb pr` 与 `cnb co` 命令名。注意：CNB OpenAPI 返回的 `number` 字段在 JSON 中为**字符串类型**（如 `"42"` 而非整数 `42`）。 |
 | **`SN`（构建 / 开发机流水号）** | 每次流水线构建或云原生开发机实例的全局唯一序列号（形如 `cnb-1qa-1i3f5ecau`）。在流水线容器内部由平台自动注入环境变量 `CNB_BUILD_ID`；`cnb run view/watch/logs`、`cnb ws view/ssh/logs/stop`、`cnb ai audit` 均以 `SN` 定位实例。 |
-| **`services: [vscode]`（云原生开发机服务）** | CNB 云原生开发机本质上是声明了 `services: [vscode]` 的长生命周期构建流水线容器。平台会自动为其分配 SSH 接入端点、WebIDE 地址、15+ 桌面 IDE 协议链接及 `.cnb.run` 业务端口代理。`cnb ws up` 在使用 `--cpus` / `--gpu` / `--image` 等动态参数时，会自动在内存中生成合法的 `services: [vscode]` 内联 `.cnb.yml` 触发启动，无需修改代码库文件。 |
+| **`services: [vscode]`（云原生开发机服务）** | CNB 云原生开发机本质上是声明了 `services: [vscode]` 的长生命周期构建流水线容器。平台会自动为其分配 SSH 接入端点、WebIDE 地址、16 种桌面/网页 IDE 协议链接及 `.cnb.run` 业务端口代理。`cnb ws up` 在使用 `--cpus` / `--gpu` / `--image` 等动态参数时，会自动在内存中生成合法的 `services: [vscode]` 内联 `.cnb.yml` 触发启动，无需修改代码库文件。 |
 | **`/workspace`（远端标准工作目录）** | 云原生开发机容器内代码仓库检出的默认根目录。`cnb ws ssh` 默认进入该目录，`cnb ws exec` 默认在此执行命令，`cnb ws sync` 默认将本地工作区增量同步至此，`cnb ws cp` 中形如 `remote:foo/bar` 的相对路径也会自动解析为 `/workspace/foo/bar`。 |
 | **`api@npc`（AI NPC 触发事件）** | CNB 平台原生的仓库数字员工调度机制。`cnb npc run @CodeBuddy -p "..."` 通过 `POST /{repo}/-/npc/start` 触发 `api@npc` 流水线：默认以**只读分析模式**运行；显式传入 `-w / --work-mode`（且调用者具备仓库 Developer 及以上权限与 `repo-npc-start:rw` 令牌权限）时，NPC 可向仓库推送分支并创建合并请求。 |
 

@@ -196,7 +196,7 @@ async fn list(args: &MembersListArgs, ctx: &Context, inherited: bool) -> Result<
 
 fn render_members(out: &Output, members: &[Member]) {
     if members.is_empty() {
-        out.line("no members found");
+        out.note("no members found");
         return;
     }
     out.table(|t: &mut Table| {
@@ -216,7 +216,7 @@ fn render_members(out: &Output, members: &[Member]) {
 
 fn render_inherited(out: &Output, users: &[InheritMember]) {
     if users.is_empty() {
-        out.line("no inherited members found");
+        out.note("no inherited members found");
         return;
     }
     out.table(|t: &mut Table| {
@@ -339,7 +339,7 @@ async fn access(args: &MemberAccessArgs, ctx: &Context) -> Result<()> {
         || {
             if levels.is_empty() {
                 ctx.out
-                    .line(format!("no access level for {username} in {group}"));
+                    .note(format!("no access level for {username} in {group}"));
                 return;
             }
             ctx.out.table(|t: &mut Table| {

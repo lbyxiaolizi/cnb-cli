@@ -38,14 +38,22 @@ pub fn num_cell(value: impl Display) -> Cell {
 }
 
 fn sanitize_tsv_cell(raw: &str) -> String {
-    let collapsed: String = raw
-        .chars()
-        .map(|c| match c {
-            '\t' | '\r' | '\n' => ' ',
-            other => other,
-        })
-        .collect();
-    collapsed.trim_end().to_string()
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    let _ = chars.next();
+                }
+                out.push(' ');
+            }
+            '\t' | '\n' => out.push(' '),
+            c if (c as u32) < 0x20 || c == '\x7f' => {}
+            other => out.push(other),
+        }
+    }
+    out.trim_end().to_string()
 }
 
 fn format_tsv_row(row: &Row) -> String {
@@ -55,8 +63,12 @@ fn format_tsv_row(row: &Row) -> String {
         .join("\t")
 }
 
-/// Render a table as header + tab-separated rows without box borders
+/// Render a table as header + tab-separated rows without box borders.
+/// Returns an empty string when the table contains zero data rows.
 pub fn format_tsv(table: &Table) -> String {
+    if table.row_iter().next().is_none() {
+        return String::new();
+    }
     let mut lines = Vec::new();
     if let Some(header) = table.header() {
         lines.push(format_tsv_row(header));
@@ -67,22 +79,24 @@ pub fn format_tsv(table: &Table) -> String {
     lines.join("\n")
 }
 
-pub(crate) fn print_table(table: &Table, tty: bool) {
-    let text = if tty {
-        table.to_string()
-    } else {
-        format_tsv(table)
-    };
-    if text.is_empty() {
+pub(crate) fn print_pretty(table: &Table) {
+    if table.row_iter().next().is_none() {
         return;
     }
-    if !tty {
-        println!("{text}");
+    let text = table.to_string();
+    if text.is_empty() {
         return;
     }
     let mut stdout = io::stdout();
     let _ = stdout.write_all(text.as_bytes());
     let _ = stdout.write_all(b"\n");
+}
+
+pub(crate) fn print_tsv(table: &Table) {
+    let text = format_tsv(table);
+    if !text.is_empty() {
+        println!("{text}");
+    }
 }
 
 #[cfg(test)]
@@ -101,7 +115,9 @@ mod tests {
     fn format_tsv_emits_tabs_without_borders_and_collapses_whitespace() {
         let mut table = Table::new();
         table.set_header(vec!["ID", "TITLE"]);
-        table.add_row(vec!["1", "line one\nline two\trest  "]);
+        assert_eq!(format_tsv(&table), "");
+
+        table.add_row(vec!["1", "line one\r\nline two\trest\0\x07\x1b  "]);
         assert_eq!(format_tsv(&table), "ID\tTITLE\n1\tline one line two rest");
     }
 }

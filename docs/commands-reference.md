@@ -9,7 +9,7 @@
 > [!TIP]
 > 专项领域命令请参阅对应深度指南：
 > - 登录鉴权、多站点凭据、`git-credential` 与配置文件：`cnb auth` / `cnb config` → [认证与配置指南](./auth-and-config.md)
-> - 云原生开发机生命周期、动态 CPU/GPU 规格、四层镜像复用、SSH/Exec/Sync/15+ IDE/端口预览：`cnb workspace`（别名 `ws` / `cs` / `dev`）→ [云原生开发机与四层镜像复用](./workspaces.md)
+> - 云原生开发机生命周期、动态 CPU/GPU 规格、四层镜像复用、SSH/Exec/Sync/16 种 IDE/端口预览：`cnb workspace`（别名 `ws` / `cs` / `dev`）→ [云原生开发机与四层镜像复用](./workspaces.md)
 > - AI 知识库问答、NPC 触发与观测、原生 stdio MCP Server：`cnb npc` / `cnb ai` / `cnb mcp` → [AI、NPC 与原生 MCP Server](./ai-npc-and-mcp.md)
 
 ---
@@ -115,7 +115,7 @@ cnb status -q '.workspaces[] | "\(.sn)\t\(.slug)\t\(.branch)"'
 | `delete` | `cnb repo delete [-y/--yes]` | 删除仓库（交互式确认，脚本中传 `-y` 跳过） |
 | `list` | `cnb repo list [OWNER] [--search <KW>] [--filter-type <TYPE>] [--order-by <FIELD>] [--desc]` | 列出当前用户或指定用户/组织的仓库 |
 | `clone` | `cnb repo clone [REPO] [DIR] [-- <GIT_ARGS>...]` | 通过 HTTPS 克隆仓库，`--` 后参数透传给 `git clone` |
-| `fork` | `cnb repo fork [-R OWNER/REPO]` | 派生（Fork）目标仓库 |
+| `fork` | `cnb repo fork [-R OWNER/REPO]` | 提示在网页端执行派生（CNB 暂未开放 Fork OpenAPI 接口，命令返回指引错误提示） |
 | `branch` | `list [--query <Q>]` · `create <NAME> [-s/--start-point <REF>]` · `delete <BRANCH> [-y]` · `lock <BRANCH>` · `unlock <BRANCH>` | 管理远端分支及分支锁定状态 |
 | `tag` | `list` · `create <NAME> [-t/--target <REF>] [-m/--message <MSG>]` · `delete <TAG> [-y]` | 管理远端 Git 标签（`create -t` 默认 `HEAD`） |
 | `commits` | `cnb repo commits [REF] [--author <RE>] [--committer <RE>] [--since <TIME>] [--until <TIME>]` | 查询提交历史 |
@@ -376,8 +376,8 @@ cnb org missions create my-org --name "Q4 性能优化" --visibility private \
 cnb user
 cnb user whoami
 
-# 以 jq 查询当前用户的认证主邮箱
-cnb user emails -q '.[] | select(.primary == true) | .email'
+# 以 jq 查询当前用户的默认提交主邮箱
+cnb user emails -q '.email'
 ```
 
 ---

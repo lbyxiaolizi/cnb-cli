@@ -84,7 +84,7 @@ pub(super) async fn list(args: &ListArgs, ctx: &Context) -> Result<()> {
         },
     )?;
 
-    ctx.print_url(&ctx.repo_url(&repo, "releases"));
+    ctx.print_url(&ctx.repo_url(&repo, "-/releases"));
     Ok(())
 }
 
